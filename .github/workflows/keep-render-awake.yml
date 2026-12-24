@@ -1,0 +1,47 @@
+name: Keep Render backend awake
+
+# Render's free web service spins down after ~15 minutes without traffic.
+# Pinging /health every 5 minutes keeps the FastAPI process warm so the first
+# real request does not wait for a 50s+ cold start.
+#
+# Override the target without editing this file by setting the repository
+# variable RENDER_BACKEND_URL:
+# Settings -> Secrets and variables -> Actions -> Variables -> New variable
+#
+# Note: GitHub runs scheduled workflows on a best-effort basis (they can be
+# delayed during busy periods) and disables schedules in public repositories
+# after 60 days without repository activity.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-render-awake
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    name: Ping /health
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      BACKEND_URL: "${{ vars.RENDER_BACKEND_URL || 'https://senova-ai-dashboard.onrender.com' }}"
+    steps:
+      - name: Wake backend and check health
+        run: |
+          url="${BACKEND_URL%/}/health"
+          for attempt in 1 2 3; do
+            if curl -fsS --max-time 90 -o /dev/null \
+              -w "attempt ${attempt}: HTTP %{http_code} in %{time_total}s\n" \
+              "$url"; then
+              exit 0
+            fi
+            echo "attempt ${attempt}: health check failed" >&2
+            sleep 10
+          done
+          echo "Render health check failed after 3 attempts: ${url}" >&2
+          exit 1

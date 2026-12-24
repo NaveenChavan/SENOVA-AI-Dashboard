@@ -412,6 +412,8 @@ This recomputes the expected C2 numbers from `testing2/03_electronics_shopify_or
 
 **Backend** needs an **always-on** Python host such as Render, Railway, Fly.io or a VPS. It cannot run on serverless platforms, because it keeps uploads on local disk between requests and runs a background cleanup task.
 
+Render's free instance spins down after about 15 minutes without traffic. `.github/workflows/keep-render-awake.yml` pings `https://senova-ai-dashboard.onrender.com/health` every 5 minutes to keep it warm; set the repository variable `RENDER_BACKEND_URL` to override that URL. GitHub runs schedules on a best-effort basis and disables schedules in public repositories after 60 days without repository activity, so this is a convenience rather than an uptime guarantee.
+
 Production checklist:
 
 - [ ] `ENV=production` and `DISABLE_AUTH` unset or `false`

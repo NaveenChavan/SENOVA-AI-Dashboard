@@ -100,7 +100,7 @@ describe('Profile page', () => {
     mockUser = EMAIL_USER
   })
 
-  it('shows identity, provider badges, storage usage and recent saved files', () => {
+  it('shows identity, provider badges and storage usage with saved-files links', () => {
     const { fetchSavedUploads } = seedStore()
     renderProfile()
 
@@ -110,10 +110,11 @@ describe('Profile page', () => {
     expect(screen.getAllByText('Email & password').length).toBeGreaterThan(0)
     expect(screen.getByText('Email verified')).toBeTruthy()
     expect(screen.getByTestId('storage-usage-label').textContent).toBe('5 MB of 25 MB')
-    expect(screen.getByRole('heading', { name: 'Recent saved files' })).toBeTruthy()
-    expect(screen.getByText('shop-export.csv')).toBeTruthy()
     expect(screen.getByRole('link', { name: /open saved files/i }).getAttribute('href')).toBe('/files')
     expect(screen.getByRole('link', { name: /upload a new file/i }).getAttribute('href')).toBe('/upload')
+    // Profile is not a second file browser — the list only lives on /files.
+    expect(screen.queryByText('shop-export.csv')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Recent saved files' })).toBeNull()
     expect(fetchSavedUploads).toHaveBeenCalled()
   })
 

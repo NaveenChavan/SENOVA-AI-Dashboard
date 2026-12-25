@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Helmet } from 'react-helmet-async'
 import { motion } from 'motion/react'
 
@@ -9,9 +9,9 @@ import ColumnMappingScreen from '../components/upload/ColumnMappingScreen'
 import AiConsentModal from '../components/upload/AiConsentModal'
 import InvoiceTotalWarningModal from '../components/upload/InvoiceTotalWarningModal'
 import AiNoticeBanner, { PipelineTimingNote } from '../components/upload/AiNoticeBanner'
-import SavedUploadsPanel from '../components/upload/SavedUploadsPanel'
 import RowErrorsBanner from '../components/dashboard/RowErrorsBanner'
 import Icon from '../components/common/Icon'
+import { formatStorageBytes } from '../utils/fileFormat'
 
 // Minimum visible duration for each step (ms)
 const MIN_STEP_DURATION = 600
@@ -114,8 +114,6 @@ export default function Upload() {
     savedUploadsError,
     cloudStorageEnabled,
     fetchSavedUploads,
-    deleteSavedUpload,
-    downloadSavedUpload,
   } = useSalesStore()
   const [uploadDone, setUploadDone] = useState(false)
   const [reopeningConsent, setReopeningConsent] = useState(false)
@@ -129,8 +127,8 @@ export default function Upload() {
     fetchAiCapabilities()
   }, [fetchAiCapabilities])
 
-  // Durable uploads live behind the backend; reload the list + quota whenever
-  // this page opens so uploads made on another device show up straight away.
+  // Durable uploads live behind the backend; this page only needs the quota
+  // summary to point at /files, so fetch the numbers without listing rows here.
   useEffect(() => {
     fetchSavedUploads()
   }, [fetchSavedUploads])
@@ -264,6 +262,17 @@ export default function Upload() {
   }
 
   // ── Step 1: choose a file ────────────────────────────────────────────
+
+  // Single-row pointer to the one page that lists files. No file rows here —
+  // the uploader stays focused on the next upload.
+  const savedFileCount = storageUsage?.file_count ?? savedUploads.length
+  const savedUsed = storageUsage ? formatStorageBytes(storageUsage.used_bytes) : null
+  const savedLimit = storageUsage ? formatStorageBytes(storageUsage.limit_bytes) : null
+  const savedPercent =
+    storageUsage?.limit_bytes > 0 ? (storageUsage.used_bytes / storageUsage.limit_bytes) * 100 : 0
+  const showSavedFilesLink =
+    cloudStorageEnabled || savedUploadsLoading || Boolean(savedUploadsError)
+
   return (
     <section className="mx-auto w-full" style={{ maxWidth: 560 }}>
       <Helmet>
@@ -344,24 +353,76 @@ export default function Upload() {
         )}
       </div>
 
-      <SavedUploadsPanel
-        className="mt-4"
-        uploads={savedUploads}
-        usage={storageUsage}
-        loading={savedUploadsLoading}
-        error={savedUploadsError}
-        cloudEnabled={cloudStorageEnabled}
-        title="Previously saved files"
-        subtitle="Confirmed scans are kept in your account — reopen, download or delete them here."
-        limit={3}
-        viewAllTo="/files"
-        onOpen={(fileId) => {
-          if (!isLoading) navigate(`/dashboard?fileId=${encodeURIComponent(fileId)}`)
-        }}
-        onDownload={downloadSavedUpload}
-        onDelete={deleteSavedUpload}
-        onRetry={fetchSavedUploads}
-      />
+      {showSavedFilesLink && (
+        <Link
+          to="/files"
+          className="card mt-4 flex items-center gap-3 px-4 py-3 no-underline"
+          aria-label="View saved files and storage usage"
+        >
+          <span
+            className="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center"
+            style={{ background: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}
+            aria-hidden="true"
+          >
+            <Icon name="folder" className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span
+              className="block text-[13px] font-semibold"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              Saved files
+            </span>
+            <span
+              className="flex flex-wrap items-center gap-x-1 text-[11.5px] leading-snug"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              {savedUploadsError ? (
+                <span>Could not load saved files — open to retry</span>
+              ) : storageUsage ? (
+                <>
+                  <span>
+                    {savedFileCount} {savedFileCount === 1 ? 'file' : 'files'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {savedUsed} of {savedLimit}
+                  </span>
+                  {savedPercent >= 80 && (
+                    <span
+                      className="inline-flex items-center gap-1"
+                      style={{
+                        color: savedPercent >= 100 ? 'var(--accent-red)' : 'var(--accent-amber)',
+                        fontWeight: 600,
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-block rounded-full shrink-0"
+                        style={{
+                          width: 5,
+                          height: 5,
+                          background: 'currentColor',
+                        }}
+                      />
+                      {savedPercent >= 100 ? 'Storage full' : 'Almost full'}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span>Checking saved files…</span>
+              )}
+            </span>
+          </span>
+          <span
+            className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold"
+            style={{ color: 'var(--accent-blue)' }}
+          >
+            View
+            <Icon name="chevronRight" className="w-3.5 h-3.5" />
+          </span>
+        </Link>
+      )}
     </section>
   )
 }

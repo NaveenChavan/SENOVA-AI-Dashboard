@@ -19,18 +19,18 @@ import Icon from '../components/common/Icon'
 import Spinner from '../components/common/Spinner'
 import UserAvatar from '../components/common/UserAvatar'
 import StorageMeter from '../components/upload/StorageMeter'
-import SavedUploadsPanel from '../components/upload/SavedUploadsPanel'
 
 const EASE = [0.16, 1, 0.3, 1]
 
 /**
  * Profile & account — the signed-in user's single place for who they are,
- * how they sign in, storage usage and recent saved files.
+ * how they sign in and how much storage their account uses.
  *
  * Identity (display name, email, provider, verification, timestamps) comes
- * from the Firebase user that AuthGuard has already verified. Storage and
- * files come from the same backend-mediated saved-upload endpoints the
- * Upload/Files pages use, so nothing here talks to Cloudflare directly.
+ * from the Firebase user that AuthGuard has already verified. Storage comes
+ * from the same backend-mediated saved-upload endpoints the Files page uses,
+ * so nothing here talks to Cloudflare directly. The saved-file list itself
+ * lives only on /files; this page just links to it.
  */
 export default function Profile() {
   const navigate = useNavigate()
@@ -38,14 +38,11 @@ export default function Profile() {
   const googleAccount = isGoogleUser(user)
 
   const {
-    savedUploads,
     storageUsage,
     savedUploadsLoading,
     savedUploadsError,
     cloudStorageEnabled,
     fetchSavedUploads,
-    deleteSavedUpload,
-    downloadSavedUpload,
   } = useSalesStore()
 
   const [currentName, setCurrentName] = useState(user?.displayName ?? '')
@@ -156,7 +153,7 @@ export default function Profile() {
             Profile &amp; account
           </h1>
           <p className="text-xs mt-1 max-w-xl" style={{ color: 'var(--text-secondary)' }}>
-            Your sign-in details, storage quota and saved scans — all in one place.
+            Manage your sign-in details, security and storage quota.
           </p>
         </div>
         <button
@@ -433,30 +430,6 @@ export default function Profile() {
           </div>
         </motion.section>
       </div>
-
-      <motion.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35, delay: 0.14, ease: EASE }}
-      >
-        <SavedUploadsPanel
-          className="mt-[var(--gap)]"
-          uploads={savedUploads}
-          usage={storageUsage}
-          loading={savedUploadsLoading}
-          error={savedUploadsError}
-          cloudEnabled={cloudStorageEnabled}
-          title="Recent saved files"
-          subtitle="Open, download or delete your latest saved scans — private to your account."
-          limit={4}
-          viewAllTo="/files"
-          showStorage={false}
-          onOpen={(fileId) => navigate(`/dashboard?fileId=${encodeURIComponent(fileId)}`)}
-          onDownload={downloadSavedUpload}
-          onDelete={deleteSavedUpload}
-          onRetry={fetchSavedUploads}
-        />
-      </motion.div>
 
       <DeleteAccountDialog
         open={deleteDialogOpen}

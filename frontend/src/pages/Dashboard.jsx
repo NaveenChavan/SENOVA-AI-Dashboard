@@ -1,5 +1,5 @@
 import { lazy, useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Helmet } from 'react-helmet-async'
 import { motion } from 'motion/react'
 
@@ -12,7 +12,6 @@ import ErrorBoundary from '../components/common/ErrorBoundary'
 import Icon from '../components/common/Icon'
 import SummaryStats from '../components/dashboard/SummaryStats'
 import SchemaOverviewPanel from '../components/dashboard/SchemaOverviewPanel'
-import SavedUploadsPanel from '../components/upload/SavedUploadsPanel'
 import { CHART_TYPES, MEASURES, resolveChartRequest, useChartView } from '../components/charts/chartView'
 
 // Everything below the KPI row is code-split: the Inventory and Financial
@@ -79,7 +78,6 @@ function isFilterMeaningful(filter, spanDays) {
 }
 
 export default function Dashboard() {
-  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const fileId = searchParams.get('fileId')
 
@@ -134,23 +132,14 @@ export default function Dashboard() {
     dateRange,
     filename,
     savedUploads,
-    savedUploadsLoading,
-    savedUploadsError,
-    cloudStorageEnabled,
     fetchSavedUploads,
-    deleteSavedUpload,
-    downloadSavedUpload,
   } = useSalesStore()
 
-  // Keep the account's saved-file list fresh so the no-file/error states can
-  // offer previous scans directly and the toolbar can name the open file.
+  // Fetched only so the toolbar can name the open file on a fresh device —
+  // the saved-files list itself lives on /files, never on the dashboard.
   useEffect(() => {
     fetchSavedUploads()
   }, [fetchSavedUploads])
-
-  const openSavedFile = (id) => {
-    if (id) navigate(`/dashboard?fileId=${encodeURIComponent(id)}`)
-  }
 
   const [exporting, setExporting] = useState(false)
   const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') ?? 'overview')
@@ -480,27 +469,7 @@ export default function Dashboard() {
 
   // ── Guard states ───────────────────────────────────────────────────────
 
-  const savedFilesPanel = (
-    <SavedUploadsPanel
-      className="mt-3 w-full"
-      uploads={savedUploads}
-      usage={null}
-      loading={savedUploadsLoading}
-      error={savedUploadsError}
-      cloudEnabled={cloudStorageEnabled}
-      title="Your saved files"
-      subtitle="Open a previous scan in its dashboard — kept in your account on any device."
-      limit={3}
-      viewAllTo="/files"
-      showStorage={false}
-      onOpen={openSavedFile}
-      onDownload={downloadSavedUpload}
-      onDelete={deleteSavedUpload}
-      onRetry={fetchSavedUploads}
-    />
-  )
-
-  if (!fileId) return <NoFileState savedPanel={savedFilesPanel} />
+  if (!fileId) return <NoFileState />
   if (isLoading && !data) return <LoadingSkeleton />
 
   if (error) {
@@ -537,7 +506,7 @@ export default function Dashboard() {
     )
   }
 
-  if (!data) return <NoFileState savedPanel={savedFilesPanel} />
+  if (!data) return <NoFileState />
 
   const currentFilename =
     savedUploads.find((upload) => upload.file_id === fileId)?.filename || filename
@@ -907,15 +876,15 @@ function LoadingSkeleton() {
 }
 
 /** No file selected / no analytics yet. */
-function NoFileState({ savedPanel }) {
+function NoFileState() {
   return (
-    <div className="mx-auto flex flex-col items-center py-10 sm:py-14" style={{ maxWidth: 520 }}>
+    <div className="flex items-center justify-center py-16 px-4">
       <Helmet>
         <title>No Data — SENOVA Digital Lab</title>
       </Helmet>
       <motion.div
         className="card card-pad w-full text-center"
-        style={{ maxWidth: 420 }}
+        style={{ maxWidth: 400 }}
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.35, ease: EASE }}
@@ -930,20 +899,19 @@ function NoFileState({ savedPanel }) {
           No analytics open yet
         </p>
         <p className="text-xs mb-4" style={{ color: 'var(--text-secondary)' }}>
-          Pick a saved scan from your account or upload a new sales file to build your dashboard.
+          Upload a sales file to build a dashboard, or open one you have already saved.
         </p>
         <div className="flex flex-col sm:flex-row gap-2 justify-center">
-          <Link to="/upload" className="btn-gradient">
+          <Link to="/upload" className="btn-primary">
             <Icon name="upload" className="w-3.5 h-3.5" />
             Upload a file
           </Link>
           <Link to="/files" className="btn">
             <Icon name="folder" className="w-3.5 h-3.5" />
-            All saved files
+            Saved files
           </Link>
         </div>
       </motion.div>
-      {savedPanel}
     </div>
   )
 }

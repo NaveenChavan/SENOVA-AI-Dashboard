@@ -248,4 +248,26 @@ describe('saved uploads store actions', () => {
     expect(state.cloudStorageEnabled).toBe(false)
     expect(state.savedUploadsLoading).toBe(false)
   })
+
+  it('downloads an owned saved upload as a blob and clears stale listing errors', async () => {
+    const blob = new Blob(['item,amount\nKurta,1200'], { type: 'text/csv' })
+    api.get.mockResolvedValueOnce({ data: blob })
+    useSalesStore.setState({ savedUploadsError: 'old error' })
+
+    const result = await useSalesStore.getState().downloadSavedUpload(FILE_ID)
+
+    expect(api.get).toHaveBeenCalledWith(`/uploads/${FILE_ID}/download`, { responseType: 'blob' })
+    expect(result).toBe(blob)
+    expect(useSalesStore.getState().savedUploadsError).toBeNull()
+  })
+
+  it('surfaces a helpful message when a saved upload can no longer be downloaded', async () => {
+    api.get.mockRejectedValueOnce({ response: { status: 404 } })
+
+    await expect(useSalesStore.getState().downloadSavedUpload(FILE_ID)).rejects.toBeTruthy()
+
+    expect(useSalesStore.getState().savedUploadsError).toBe(
+      'This file is no longer available. Upload it again to continue.',
+    )
+  })
 })

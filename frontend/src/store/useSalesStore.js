@@ -571,6 +571,32 @@ const useSalesStore = create((set, get) => ({
     }
   },
 
+  /**
+   * Fetch the original bytes of one owned saved upload. The caller turns the
+   * returned Blob into a browser download, so the auth token travels on the
+   * same backend request as every other saved-upload call.
+   */
+  downloadSavedUpload: async (fileId) => {
+    try {
+      const { data } = await api.get(`/uploads/${encodeURIComponent(fileId)}/download`, {
+        responseType: 'blob',
+      })
+      set({ savedUploadsError: null })
+      return data
+    } catch (err) {
+      const detail = err?.response?.data?.detail
+      const fallback =
+        err?.response?.status === 404
+          ? 'This file is no longer available. Upload it again to continue.'
+          : 'Could not download this file. Please try again.'
+      set({
+        savedUploadsError:
+          typeof detail === 'string' && detail.trim() ? detail : fallback,
+      })
+      throw err
+    }
+  },
+
   /** Clear per-account state on sign-out / account deletion (shared browser). */
   resetSession: () => {
     savedUploadsSeq += 1

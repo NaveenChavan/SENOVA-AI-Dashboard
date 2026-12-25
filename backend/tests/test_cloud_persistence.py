@@ -412,3 +412,31 @@ def test_saved_upload_listing_survives_json_mapping_shapes(client, cloud, raw_sa
     upload = cloud_storage.get_upload("owner@shop.test", file_id)
     assert upload["mapping"]["Item Name"] == "Item"
     assert upload["mapping"]["Bill Date"] == "Date"
+
+
+def test_saved_upload_download_returns_original_bytes_with_owner_isolation(
+    client, cloud, raw_sales_frame, mapping
+):
+    from app.main import app
+
+    file_id, csv_bytes, confirm = _upload_and_confirm(client, raw_sales_frame, mapping)
+    assert confirm.status_code == 200
+
+    download = client.get(f"/uploads/{file_id}/download")
+    assert download.status_code == 200
+    assert download.content == csv_bytes
+    assert download.headers["content-type"].startswith("text/csv")
+    disposition = download.headers["content-disposition"]
+    assert disposition.startswith("attachment;")
+    assert "shop-export.csv" in disposition
+    assert download.headers["cache-control"] == "private, no-store"
+
+    # Someone else gets the same 404 as a missing file (never 403).
+    _act_as(app, "someone-else@shop.test")
+    assert client.get(f"/uploads/{file_id}/download").status_code == 404
+    _act_as(app, "owner@shop.test")
+
+    assert client.get("/uploads/not-a-valid-id/download").status_code == 404
+
+    assert client.delete(f"/uploads/{file_id}").status_code == 200
+    assert client.get(f"/uploads/{file_id}/download").status_code == 404

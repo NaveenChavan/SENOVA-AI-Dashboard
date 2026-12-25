@@ -6,6 +6,8 @@ import GuestGuard from '../components/common/GuestGuard'
 
 const Upload = lazy(() => import('../pages/Upload'))
 const Dashboard = lazy(() => import('../pages/Dashboard'))
+const SavedFiles = lazy(() => import('../pages/SavedFiles'))
+const Profile = lazy(() => import('../pages/Profile'))
 const Login = lazy(() => import('../pages/Login'))
 const Signup = lazy(() => import('../pages/Signup'))
 const ForgotPassword = lazy(() => import('../pages/ForgotPassword'))
@@ -24,6 +26,8 @@ export default function AppRoutes() {
         <Route path="/" element={<Navigate to="/upload" replace />} />
         <Route path="/upload" element={<AuthGuard><Upload /></AuthGuard>} />
         <Route path="/dashboard" element={<AuthGuard><Dashboard /></AuthGuard>} />
+        <Route path="/files" element={<AuthGuard><SavedFiles /></AuthGuard>} />
+        <Route path="/profile" element={<AuthGuard><Profile /></AuthGuard>} />
         <Route path="*" element={<Navigate to="/upload" replace />} />
       </Routes>
     </Suspense>

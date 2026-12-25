@@ -115,6 +115,7 @@ export default function Upload() {
     cloudStorageEnabled,
     fetchSavedUploads,
     deleteSavedUpload,
+    downloadSavedUpload,
   } = useSalesStore()
   const [uploadDone, setUploadDone] = useState(false)
   const [reopeningConsent, setReopeningConsent] = useState(false)
@@ -344,14 +345,20 @@ export default function Upload() {
       </div>
 
       <SavedUploadsPanel
+        className="mt-4"
         uploads={savedUploads}
         usage={storageUsage}
         loading={savedUploadsLoading}
         error={savedUploadsError}
         cloudEnabled={cloudStorageEnabled}
+        title="Previously saved files"
+        subtitle="Confirmed scans are kept in your account — reopen, download or delete them here."
+        limit={3}
+        viewAllTo="/files"
         onOpen={(fileId) => {
-          if (!isLoading) navigate(`/dashboard?fileId=${fileId}`)
+          if (!isLoading) navigate(`/dashboard?fileId=${encodeURIComponent(fileId)}`)
         }}
+        onDownload={downloadSavedUpload}
         onDelete={deleteSavedUpload}
         onRetry={fetchSavedUploads}
       />

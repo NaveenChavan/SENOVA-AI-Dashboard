@@ -9,6 +9,8 @@ import { displayIdentifier } from './utils/authValidation'
 import DensityToggle from './components/common/DensityToggle'
 import ThemeToggle from './components/common/ThemeToggle'
 import DeleteAccountDialog from './components/common/DeleteAccountDialog'
+import Icon from './components/common/Icon'
+import UserAvatar from './components/common/UserAvatar'
 
 /**
  * App shell: a single compact 52px header bar, the routed page, and a thin
@@ -73,6 +75,17 @@ export default function App() {
     return unsubscribe
   }, [])
 
+  // Profile edits happen in-page (Firebase updateProfile does not fire
+  // onAuthStateChanged), so the Profile page emits this event to keep the
+  // header avatar and menu name in sync without a reload.
+  useEffect(() => {
+    const onProfileUpdated = () => {
+      setUser(auth.currentUser ? { ...auth.currentUser } : null)
+    }
+    window.addEventListener('senova:profile-updated', onProfileUpdated)
+    return () => window.removeEventListener('senova:profile-updated', onProfileUpdated)
+  }, [])
+
   // Close the account menu on an outside click or Escape — a popover that only
   // closes by clicking its own trigger traps keyboard users.
   useEffect(() => {
@@ -94,6 +107,7 @@ export default function App() {
   const navLinks = [
     { to: '/upload', label: 'Upload' },
     { to: '/dashboard', label: 'Dashboard' },
+    { to: '/files', label: 'Files' },
   ]
 
   const handleSignOut = async () => {
@@ -102,7 +116,7 @@ export default function App() {
     navigate('/login')
   }
 
-  const initials = (user?.displayName || displayIdentifier(user) || '?').trim().charAt(0).toUpperCase()
+  const closeMenu = () => setMenuOpen(false)
 
   if (isAuthScreen) {
     return (
@@ -191,23 +205,18 @@ export default function App() {
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   aria-label="Account menu"
-                  className="rounded-full flex items-center justify-center text-xs font-bold cursor-pointer shrink-0"
-                  style={{
-                    width: 28,
-                    height: 28,
-                    background: 'var(--gradient-accent)',
-                    color: '#ffffff',
-                    boxShadow: 'var(--shadow-glow)',
-                  }}
+                  title="Account menu"
+                  className="rounded-full flex items-center justify-center cursor-pointer shrink-0"
                 >
-                  {initials}
+                  <UserAvatar user={user} size={28} />
                 </button>
 
                 <AnimatePresence>
                   {menuOpen && (
                     <motion.div
                       role="menu"
-                      className="absolute right-0 mt-2 w-52 rounded-xl overflow-hidden"
+                      aria-label="Account menu"
+                      className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-24px)] rounded-xl overflow-hidden"
                       initial={{ opacity: 0, y: -6, scale: 0.98 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: -6, scale: 0.98 }}
@@ -218,33 +227,48 @@ export default function App() {
                         boxShadow: 'var(--shadow-high)',
                       }}
                     >
-                      <div className="px-3 py-2.5" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                        <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                          {user.displayName || 'Signed in'}
-                        </p>
-                        <p className="text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
-                          {displayIdentifier(user)}
-                        </p>
+                      <div className="px-3 py-3" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                        <div className="flex items-center gap-2.5">
+                          <UserAvatar user={user} size={34} style={{ boxShadow: 'none' }} />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                              {user.displayName || 'Signed in'}
+                            </p>
+                            <p className="text-[12px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              {displayIdentifier(user)}
+                            </p>
+                          </div>
+                        </div>
                       </div>
-                      <button
-                        role="menuitem"
-                        onClick={handleSignOut}
-                        className="w-full text-left px-3 py-2.5 text-xs font-medium cursor-pointer"
-                        style={{ color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-subtle)' }}
-                      >
-                        Sign out
-                      </button>
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          setMenuOpen(false)
-                          setDeleteDialogOpen(true)
-                        }}
-                        className="w-full text-left px-3 py-2.5 text-xs font-medium cursor-pointer"
-                        style={{ color: 'var(--accent-red)' }}
-                      >
-                        Delete account
-                      </button>
+
+                      <div className="py-1" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                        <Link role="menuitem" to="/profile" onClick={closeMenu} className="menu-item">
+                          <Icon name="user" className="menu-item__icon" />
+                          <span>Profile &amp; account</span>
+                        </Link>
+                        <Link role="menuitem" to="/files" onClick={closeMenu} className="menu-item">
+                          <Icon name="folder" className="menu-item__icon" />
+                          <span>Saved files</span>
+                        </Link>
+                      </div>
+
+                      <div className="py-1">
+                        <button role="menuitem" onClick={handleSignOut} className="menu-item">
+                          <Icon name="logout" className="menu-item__icon" />
+                          <span>Sign out</span>
+                        </button>
+                        <button
+                          role="menuitem"
+                          onClick={() => {
+                            setMenuOpen(false)
+                            setDeleteDialogOpen(true)
+                          }}
+                          className="menu-item menu-item--danger"
+                        >
+                          <Icon name="trash" className="menu-item__icon" />
+                          <span>Delete account</span>
+                        </button>
+                      </div>
                     </motion.div>
                   )}
                 </AnimatePresence>

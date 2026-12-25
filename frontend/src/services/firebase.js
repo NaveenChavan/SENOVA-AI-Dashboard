@@ -22,6 +22,7 @@ import {
   sendEmailVerification,
   verifyPasswordResetCode,
   confirmPasswordReset,
+  updateProfile,
   EmailAuthProvider,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
@@ -163,6 +164,25 @@ export function isVerificationExempt(user) {
   if (!user) return false
   const providerIds = user.providerData.map((p) => p.providerId)
   return providerIds.includes('google.com')
+}
+
+// ── Profile ──────────────────────────────────────────────────────────────
+
+/**
+ * Update the signed-in user's display name in Firebase Auth. The name is
+ * optional; an empty value clears it and the UI falls back to the email
+ * initial. A window event lets the app shell refresh its cached user object
+ * immediately instead of waiting for the next token refresh.
+ */
+export async function updateUserDisplayName(displayName) {
+  const user = auth.currentUser
+  if (!user) throw new Error('No signed-in user to update.')
+  const cleaned = String(displayName ?? '').trim().slice(0, 60)
+  await updateProfile(user, { displayName: cleaned })
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('senova:profile-updated'))
+  }
+  return cleaned
 }
 
 // ── Account deletion ──────────────────────────────────────────────────────

@@ -1,5 +1,5 @@
 import { lazy, useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Helmet } from 'react-helmet-async'
 import { motion } from 'motion/react'
 
@@ -12,6 +12,7 @@ import ErrorBoundary from '../components/common/ErrorBoundary'
 import Icon from '../components/common/Icon'
 import SummaryStats from '../components/dashboard/SummaryStats'
 import SchemaOverviewPanel from '../components/dashboard/SchemaOverviewPanel'
+import SavedUploadsPanel from '../components/upload/SavedUploadsPanel'
 import { CHART_TYPES, MEASURES, resolveChartRequest, useChartView } from '../components/charts/chartView'
 
 // Everything below the KPI row is code-split: the Inventory and Financial
@@ -78,6 +79,7 @@ function isFilterMeaningful(filter, spanDays) {
 }
 
 export default function Dashboard() {
+  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const fileId = searchParams.get('fileId')
 
@@ -130,7 +132,25 @@ export default function Dashboard() {
     openDrillDown,
     closeDrillDown,
     dateRange,
+    filename,
+    savedUploads,
+    savedUploadsLoading,
+    savedUploadsError,
+    cloudStorageEnabled,
+    fetchSavedUploads,
+    deleteSavedUpload,
+    downloadSavedUpload,
   } = useSalesStore()
+
+  // Keep the account's saved-file list fresh so the no-file/error states can
+  // offer previous scans directly and the toolbar can name the open file.
+  useEffect(() => {
+    fetchSavedUploads()
+  }, [fetchSavedUploads])
+
+  const openSavedFile = (id) => {
+    if (id) navigate(`/dashboard?fileId=${encodeURIComponent(id)}`)
+  }
 
   const [exporting, setExporting] = useState(false)
   const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') ?? 'overview')
@@ -460,7 +480,27 @@ export default function Dashboard() {
 
   // ── Guard states ───────────────────────────────────────────────────────
 
-  if (!fileId) return <NoFileState />
+  const savedFilesPanel = (
+    <SavedUploadsPanel
+      className="mt-3 w-full"
+      uploads={savedUploads}
+      usage={null}
+      loading={savedUploadsLoading}
+      error={savedUploadsError}
+      cloudEnabled={cloudStorageEnabled}
+      title="Your saved files"
+      subtitle="Open a previous scan in its dashboard — kept in your account on any device."
+      limit={3}
+      viewAllTo="/files"
+      showStorage={false}
+      onOpen={openSavedFile}
+      onDownload={downloadSavedUpload}
+      onDelete={deleteSavedUpload}
+      onRetry={fetchSavedUploads}
+    />
+  )
+
+  if (!fileId) return <NoFileState savedPanel={savedFilesPanel} />
   if (isLoading && !data) return <LoadingSkeleton />
 
   if (error) {
@@ -489,13 +529,18 @@ export default function Dashboard() {
           <Link to="/upload" className={filterCount > 0 ? 'btn' : 'btn-primary'}>
             Upload a new file
           </Link>
+          <Link to="/files" className="btn">
+            Open saved files
+          </Link>
         </div>
       </div>
     )
   }
 
-  if (!data) return <NoFileState />
+  if (!data) return <NoFileState savedPanel={savedFilesPanel} />
 
+  const currentFilename =
+    savedUploads.find((upload) => upload.file_id === fileId)?.filename || filename
   const isEmpty = data.summary?.revenue?.value === 0 && (data.top_items?.length ?? 0) === 0
   const activeFilterCount = Object.values(query.filters ?? {}).reduce((total, values) => total + values.length, 0)
   return (
@@ -527,6 +572,12 @@ export default function Dashboard() {
           <div className="min-w-0">
             <h1 className="text-display truncate">Analytics Overview</h1>
             <p className="panel-hint truncate">
+              {currentFilename && (
+                <>
+                  <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>{currentFilename}</span>
+                  {' · '}
+                </>
+              )}
               All values in INR (₹) · {periodLabel}
               {activeFilterCount > 0 && ` · ${activeFilterCount} filter(s)`}
             </p>
@@ -856,14 +907,15 @@ function LoadingSkeleton() {
 }
 
 /** No file selected / no analytics yet. */
-function NoFileState() {
+function NoFileState({ savedPanel }) {
   return (
-    <div className="flex items-center justify-center py-16">
+    <div className="mx-auto flex flex-col items-center py-10 sm:py-14" style={{ maxWidth: 520 }}>
       <Helmet>
         <title>No Data — SENOVA Digital Lab</title>
       </Helmet>
       <motion.div
-        className="card card-pad max-w-xs w-full text-center"
+        className="card card-pad w-full text-center"
+        style={{ maxWidth: 420 }}
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.35, ease: EASE }}
@@ -874,16 +926,24 @@ function NoFileState() {
         >
           <Icon name="chart" className="w-4.5 h-4.5" style={{ color: 'var(--accent-blue)' }} />
         </div>
-        <p className="text-display text-sm font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
-          No analytics yet
+        <p className="text-display text-base font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+          No analytics open yet
         </p>
         <p className="text-xs mb-4" style={{ color: 'var(--text-secondary)' }}>
-          Upload a sales file to generate your first dashboard.
+          Pick a saved scan from your account or upload a new sales file to build your dashboard.
         </p>
-        <Link to="/upload" className="btn-gradient w-full">
-          Upload a file
-        </Link>
+        <div className="flex flex-col sm:flex-row gap-2 justify-center">
+          <Link to="/upload" className="btn-gradient">
+            <Icon name="upload" className="w-3.5 h-3.5" />
+            Upload a file
+          </Link>
+          <Link to="/files" className="btn">
+            <Icon name="folder" className="w-3.5 h-3.5" />
+            All saved files
+          </Link>
+        </div>
       </motion.div>
+      {savedPanel}
     </div>
   )
 }

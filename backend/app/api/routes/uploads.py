@@ -17,8 +17,10 @@ identity is removed).
 from __future__ import annotations
 
 import logging
+import mimetypes
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from app.services import cloud_storage, mapping_memory
@@ -121,6 +123,49 @@ def delete_account_data(user: str = Depends(get_current_user)):
         logger.warning("Local upload cache cleanup after account deletion failed.")
 
     return DeleteAccountDataResponse(message="All saved data deleted.", deleted_uploads=deleted)
+
+
+@router.get("/{file_id}/download")
+def download_saved_upload(file_id: str, user: str = Depends(get_current_user)):
+    """Return one owned saved upload's original file bytes as an attachment."""
+    try:
+        validate_file_id(file_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Upload not found.")
+
+    if not cloud_storage.cloud_enabled():
+        raise HTTPException(status_code=404, detail="Upload not found.")
+
+    try:
+        upload = cloud_storage.get_upload(user, file_id)
+        if upload is None:
+            raise HTTPException(status_code=404, detail="Upload not found.")
+        data = cloud_storage.download_upload_bytes(upload)
+    except cloud_storage.CloudStorageError:
+        logger.exception("Could not download upload %s from Cloudflare.", file_id)
+        raise HTTPException(
+            status_code=502,
+            detail="Could not download this file. Please try again.",
+        )
+
+    if data is None:
+        raise HTTPException(status_code=404, detail="Upload not found.")
+
+    filename = str(upload.get("filename") or "upload.csv")
+    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    ascii_name = (
+        filename.encode("ascii", "ignore").decode("ascii").replace('"', "").strip()
+        or f"upload{upload.get('ext') or ''}"
+    )
+    headers = {
+        "Content-Disposition": (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(filename)}"
+        ),
+        "Content-Length": str(len(data)),
+        "Cache-Control": "private, no-store",
+    }
+    return Response(content=data, media_type=media_type, headers=headers)
 
 
 @router.delete("/{file_id}", response_model=DeleteUploadResponse)

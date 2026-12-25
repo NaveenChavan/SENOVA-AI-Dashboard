@@ -1,34 +1,36 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
+import { Link } from 'react-router-dom'
 
 import Icon from '../common/Icon'
+import StorageMeter from './StorageMeter'
+import { fileTypeLabel, formatSavedDate, formatStorageBytes } from '../../utils/fileFormat'
 
-/** Human-readable byte label (25 MiB renders as “25 MB”). */
-export function formatStorageBytes(bytes) {
-  const value = Number(bytes) || 0
-  if (value < 1024) return `${value} B`
-  const kb = value / 1024
-  if (kb < 1024) return `${kb.toFixed(1).replace(/\.0$/, '')} KB`
-  const mb = kb / 1024
-  return `${mb.toFixed(1).replace(/\.0$/, '')} MB`
-}
+// Re-exported for existing imports/tests while the helpers live in one place.
+export { formatSavedDate, formatStorageBytes }
 
-/** Saved timestamp (seconds since epoch) as a short local date. */
-export function formatSavedDate(seconds) {
-  const date = new Date((Number(seconds) || 0) * 1000)
-  if (Number.isNaN(date.getTime()) || date.getTime() <= 0) return ''
-  return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+/** Trigger a browser download for a blob returned by the backend. */
+function saveBlob(blob, filename) {
+  if (typeof window === 'undefined' || !(blob instanceof Blob)) return
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename || 'upload'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 /**
  * Saved uploads + per-account storage quota.
  *
  * Files listed here live in Cloudflare R2/D1 behind the backend, so they can
- * be reopened after a Render restart or from another device. Nothing is ever
- * auto-deleted: deleting a row here (with an inline confirmation) or deleting
- * the account are the only ways bytes are freed.
+ * be reopened or downloaded after a Render restart or from another device.
+ * Nothing is ever auto-deleted: deleting a row here (with an inline
+ * confirmation) or deleting the account are the only ways bytes are freed.
  *
- * Presentational on purpose — the Upload page wires store actions in so this
- * can be exercised against plain props in tests.
+ * Presentational on purpose — the Upload/Files pages wire store actions in so
+ * this can be exercised against plain props in tests.
  */
 export default function SavedUploadsPanel({
   uploads = [],
@@ -36,15 +38,28 @@ export default function SavedUploadsPanel({
   loading = false,
   error = null,
   cloudEnabled = false,
+  title = 'Saved uploads',
+  subtitle = 'Kept in Cloudflare storage — reopen them on any device.',
+  limit = null,
+  viewAllTo = null,
+  emptyMessage = null,
+  showStorage = true,
+  className = '',
   onOpen,
+  onDownload,
   onDelete,
   onRetry,
 }) {
+  const titleId = useId()
   const [confirmingId, setConfirmingId] = useState(null)
   const [deletingId, setDeletingId] = useState(null)
+  const [downloadingId, setDownloadingId] = useState(null)
 
   // Local-only mode (Cloudflare not configured) has nothing durable to show.
   if (!cloudEnabled && !loading && !error) return null
+
+  const displayed = limit && limit > 0 ? uploads.slice(0, limit) : uploads
+  const hiddenCount = uploads.length - displayed.length
 
   const handleDelete = async (fileId) => {
     setDeletingId(fileId)
@@ -58,40 +73,32 @@ export default function SavedUploadsPanel({
     }
   }
 
-  const usedBytes = Number(usage?.used_bytes) || 0
-  const limitBytes = Number(usage?.limit_bytes) || 0
-  const hasUsage = limitBytes > 0
-  const rawPercent = hasUsage ? (usedBytes / limitBytes) * 100 : 0
-  const percent = Math.min(100, Math.round(rawPercent))
-  const usedLabel = formatStorageBytes(usedBytes)
-  const limitLabel = formatStorageBytes(limitBytes)
-  const barColor =
-    rawPercent >= 100
-      ? 'var(--accent-red)'
-      : rawPercent >= 80
-        ? 'var(--accent-amber)'
-        : 'var(--accent-blue)'
-
-  let quotaHint = 'Files stay until you delete them — nothing is removed automatically.'
-  if (rawPercent >= 100) {
-    quotaHint = 'Storage is full. Delete a saved upload to free space before adding another.'
-  } else if (rawPercent >= 80) {
-    quotaHint = 'Almost full. Delete a saved upload you no longer need to free space.'
+  const handleDownload = async (upload) => {
+    if (!onDownload) return
+    setDownloadingId(upload.file_id)
+    try {
+      const blob = await onDownload(upload.file_id)
+      saveBlob(blob, upload.filename)
+    } catch {
+      // The store puts the server's explanation in `error`, shown below.
+    } finally {
+      setDownloadingId(null)
+    }
   }
 
   return (
     <section
-      className="card p-4 mt-4 text-left"
-      aria-labelledby="saved-uploads-title"
+      className={`card card-pad text-left ${className}`}
+      aria-labelledby={titleId}
       data-testid="saved-uploads-panel"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 id="saved-uploads-title" className="text-[13px] font-semibold">
-            Saved uploads
+          <h2 id={titleId} className="text-[13px] font-semibold">
+            {title}
           </h2>
           <p className="text-[11.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            Kept in Cloudflare storage — reopen them on any device.
+            {subtitle}
           </p>
         </div>
         <span
@@ -103,38 +110,7 @@ export default function SavedUploadsPanel({
         </span>
       </div>
 
-      {hasUsage && (
-        <div className="mt-3">
-          <div className="flex items-center justify-between gap-2 text-[11.5px] mb-1">
-            <span style={{ color: 'var(--text-secondary)' }}>Storage used</span>
-            <span className="font-mono" data-testid="storage-usage-label">
-              {usedLabel} of {limitLabel}
-            </span>
-          </div>
-          <div
-            role="progressbar"
-            aria-label="Storage used"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={percent}
-            aria-valuetext={`${usedLabel} of ${limitLabel} used`}
-            className="h-1.5 w-full rounded-full overflow-hidden"
-            style={{ background: 'var(--bg-input)' }}
-          >
-            <div
-              className="h-full rounded-full"
-              style={{
-                width: `${rawPercent > 0 ? Math.max(percent, 2) : 0}%`,
-                background: barColor,
-                transition: 'width 200ms ease',
-              }}
-            />
-          </div>
-          <p className="text-[11px] mt-1.5" style={{ color: 'var(--text-muted)' }}>
-            {quotaHint}
-          </p>
-        </div>
-      )}
+      {showStorage && <StorageMeter usage={usage} className="mt-3" />}
 
       {error && (
         <p role="alert" className="note mt-3" data-tone="danger">
@@ -160,35 +136,49 @@ export default function SavedUploadsPanel({
       ) : uploads.length === 0 ? (
         !error && (
           <p className="text-xs mt-3" style={{ color: 'var(--text-muted)' }}>
-            No saved uploads yet. Confirm a column mapping and your file will be kept here.
+            {emptyMessage || 'No saved uploads yet. Confirm a column mapping and your file will be kept here.'}
           </p>
         )
       ) : (
         <ul className="mt-3 divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-          {uploads.map((upload) => {
+          {displayed.map((upload) => {
             const confirming = confirmingId === upload.file_id
             const deleting = deletingId === upload.file_id
+            const downloading = downloadingId === upload.file_id
+            const busy = deleting || downloading
             const dateLabel = formatSavedDate(upload.uploaded_at)
-            const meta = [formatStorageBytes(upload.size_bytes), dateLabel].filter(Boolean).join(' · ')
+            const meta = [
+              fileTypeLabel(upload),
+              formatStorageBytes(upload.size_bytes),
+              dateLabel,
+            ]
+              .filter(Boolean)
+              .join(' · ')
             return (
               <li
                 key={upload.file_id}
-                className="flex items-center gap-2.5 py-2"
+                className="flex items-center gap-2.5 py-2.5"
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <span
-                  className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center"
+                  className="shrink-0 w-9 h-9 rounded-lg flex flex-col items-center justify-center"
                   style={{ background: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}
                   aria-hidden="true"
                 >
                   <Icon name="document" className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} />
+                  <span
+                    className="font-mono mt-0.5 leading-none"
+                    style={{ fontSize: 7.5, fontWeight: 700, color: 'var(--text-muted)' }}
+                  >
+                    {fileTypeLabel(upload)}
+                  </span>
                 </span>
 
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-medium truncate" title={upload.filename}>
                     {upload.filename}
                   </p>
-                  <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                     {meta}
                   </p>
                 </div>
@@ -201,7 +191,7 @@ export default function SavedUploadsPanel({
                         className="btn"
                         style={{ height: 28, padding: '0 10px', fontSize: '0.72rem' }}
                         onClick={() => setConfirmingId(null)}
-                        disabled={deleting}
+                        disabled={busy}
                       >
                         Keep
                       </button>
@@ -217,7 +207,7 @@ export default function SavedUploadsPanel({
                           color: '#ffffff',
                         }}
                         onClick={() => handleDelete(upload.file_id)}
-                        disabled={deleting}
+                        disabled={busy}
                         aria-label={`Permanently delete ${upload.filename}`}
                       >
                         {deleting ? 'Deleting…' : 'Delete'}
@@ -235,9 +225,26 @@ export default function SavedUploadsPanel({
                           color: 'var(--accent-blue)',
                         }}
                         onClick={() => onOpen?.(upload.file_id)}
+                        disabled={busy}
                       >
                         Open
                       </button>
+                      {onDownload && (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ height: 28, padding: '0 10px', fontSize: '0.72rem' }}
+                          onClick={() => handleDownload(upload)}
+                          disabled={busy}
+                          aria-label={`Download ${upload.filename}`}
+                          title="Download the original file"
+                        >
+                          <Icon name="download" className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">
+                            {downloading ? 'Saving…' : 'Download'}
+                          </span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn"
@@ -248,6 +255,7 @@ export default function SavedUploadsPanel({
                           color: 'var(--accent-red)',
                         }}
                         onClick={() => setConfirmingId(upload.file_id)}
+                        disabled={busy}
                         aria-label={`Delete ${upload.filename}`}
                       >
                         Delete
@@ -259,6 +267,28 @@ export default function SavedUploadsPanel({
             )
           })}
         </ul>
+      )}
+
+      {(hiddenCount > 0 || (viewAllTo && uploads.length > 0)) && (
+        <div
+          className="mt-3 pt-3 flex items-center justify-between gap-2 text-[11.5px]"
+          style={{ borderTop: '1px solid var(--border-subtle)', color: 'var(--text-muted)' }}
+        >
+          <span>
+            {hiddenCount > 0
+              ? `Showing ${displayed.length} of ${uploads.length} files`
+              : `${uploads.length} saved ${uploads.length === 1 ? 'file' : 'files'}`}
+          </span>
+          {viewAllTo && (
+            <Link
+              to={viewAllTo}
+              className="font-semibold underline underline-offset-2 shrink-0"
+              style={{ color: 'var(--accent-blue)' }}
+            >
+              {hiddenCount > 0 ? 'View all saved files' : 'Manage saved files'}
+            </Link>
+          )}
+        </div>
       )}
     </section>
   )

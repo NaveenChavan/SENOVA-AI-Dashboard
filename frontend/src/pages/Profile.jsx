@@ -5,7 +5,6 @@ import { motion } from 'motion/react'
 
 import {
   auth,
-  sendEmailPasswordReset,
   signOut,
   updateUserDisplayName,
 } from '../services/firebase'
@@ -14,6 +13,7 @@ import { displayIdentifier } from '../utils/authValidation'
 import { accountProviderLabel, accountVerificationLabel, isGoogleUser } from '../utils/account'
 import { formatAccountDate } from '../utils/fileFormat'
 import { friendlyAuthError } from '../utils/friendlyAuthError'
+import { requestPasswordResetEmail } from '../utils/passwordReset'
 import DeleteAccountDialog from '../components/common/DeleteAccountDialog'
 import Icon from '../components/common/Icon'
 import Spinner from '../components/common/Spinner'
@@ -60,9 +60,16 @@ export default function Profile() {
 
   const [signingOut, setSigningOut] = useState(false)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+  const [storageChecked, setStorageChecked] = useState(false)
 
   useEffect(() => {
-    fetchSavedUploads()
+    let active = true
+    Promise.resolve(fetchSavedUploads()).finally(() => {
+      if (active) setStorageChecked(true)
+    })
+    return () => {
+      active = false
+    }
   }, [fetchSavedUploads])
 
   const normalizedInput = nameInput.trim().replace(/\s+/g, ' ')
@@ -97,7 +104,7 @@ export default function Profile() {
     setResetMessage('')
     setResetSending(true)
     try {
-      await sendEmailPasswordReset(user.email)
+      await requestPasswordResetEmail(user.email)
       setResetMessage(`Password reset link sent to ${user.email}. Check your inbox and spam folder.`)
     } catch (err) {
       const info = friendlyAuthError(err)
@@ -396,9 +403,14 @@ export default function Profile() {
           </div>
 
           <div className="mt-3">
-            {storageUsage ? (
+            {storageChecked && !savedUploadsLoading && !cloudStorageEnabled && !savedUploadsError ? (
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Cloud storage is not enabled on this server. Files you upload stay available for
+                the current session only.
+              </p>
+            ) : storageUsage ? (
               <StorageMeter usage={storageUsage} />
-            ) : savedUploadsLoading ? (
+            ) : savedUploadsLoading || !storageChecked ? (
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 Checking storage…
               </p>

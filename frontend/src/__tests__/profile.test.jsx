@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import Profile from '../pages/Profile'
+import api from '../services/api'
 import useSalesStore from '../store/useSalesStore'
 import {
   sendEmailPasswordReset,
@@ -135,8 +136,23 @@ describe('Profile page', () => {
     expect(screen.getByRole('button', { name: /save name/i }).disabled).toBe(true)
   })
 
-  it('sends a password reset email for email/password accounts', async () => {
+  it('sends a password reset email through the branded backend path', async () => {
     seedStore()
+    api.post.mockResolvedValueOnce({ data: { email_dispatched: true } })
+    renderProfile()
+
+    fireEvent.click(screen.getByRole('button', { name: /send reset email/i }))
+
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith('/auth/forgot-password', { email: 'owner@shop.test' }),
+    )
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/password reset link sent/i))
+    expect(sendEmailPasswordReset).not.toHaveBeenCalled()
+  })
+
+  it('falls back to Firebase when the backend cannot dispatch the reset email', async () => {
+    seedStore()
+    api.post.mockResolvedValueOnce({ data: { email_dispatched: false } })
     sendEmailPasswordReset.mockResolvedValueOnce(undefined)
     renderProfile()
 
@@ -154,6 +170,19 @@ describe('Profile page', () => {
     expect(screen.getByText('Verified with Google')).toBeTruthy()
     expect(screen.getByText(/you sign in with google/i)).toBeTruthy()
     expect(screen.queryByRole('button', { name: /send reset email/i })).toBeNull()
+  })
+
+  it('shows a local-only storage note when cloud storage is disabled', async () => {
+    seedStore({
+      savedUploads: [],
+      storageUsage: { used_bytes: 0, limit_bytes: 25 * MiB, file_count: 0 },
+      cloudStorageEnabled: false,
+    })
+    renderProfile()
+
+    expect(await screen.findByText(/cloud storage is not enabled on this server/i)).toBeTruthy()
+    expect(screen.queryByTestId('storage-usage-label')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Recent saved files' })).toBeNull()
   })
 
   it('opens account deletion confirmation and signs out through Firebase', async () => {

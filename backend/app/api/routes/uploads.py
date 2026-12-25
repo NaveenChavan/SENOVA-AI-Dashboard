@@ -153,14 +153,15 @@ def download_saved_upload(file_id: str, user: str = Depends(get_current_user)):
 
     filename = str(upload.get("filename") or "upload.csv")
     media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    ascii_name = (
-        filename.encode("ascii", "ignore").decode("ascii").replace('"', "").strip()
-        or f"upload{upload.get('ext') or ''}"
-    )
+    # Header-safe ASCII fallback: print only, never CR/LF or quotes, so a
+    # filename can't break the Content-Disposition header.
+    ascii_name = "".join(
+        ch for ch in filename.encode("ascii", "ignore").decode("ascii") if ch.isprintable() and ch not in '\\/"'
+    ).strip() or f"upload{upload.get('ext') or ''}"
     headers = {
         "Content-Disposition": (
             f'attachment; filename="{ascii_name}"; '
-            f"filename*=UTF-8''{quote(filename)}"
+            f"filename*=UTF-8''{quote(filename, safe='')}"
         ),
         "Content-Length": str(len(data)),
         "Cache-Control": "private, no-store",

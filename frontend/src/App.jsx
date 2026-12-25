@@ -242,11 +242,23 @@ export default function App() {
                       </div>
 
                       <div className="py-1" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                        <Link role="menuitem" to="/profile" onClick={closeMenu} className="menu-item">
+                        <Link
+                          role="menuitem"
+                          to="/profile"
+                          onClick={closeMenu}
+                          className="menu-item"
+                          aria-current={pathname === '/profile' ? 'page' : undefined}
+                        >
                           <Icon name="user" className="menu-item__icon" />
                           <span>Profile &amp; account</span>
                         </Link>
-                        <Link role="menuitem" to="/files" onClick={closeMenu} className="menu-item">
+                        <Link
+                          role="menuitem"
+                          to="/files"
+                          onClick={closeMenu}
+                          className="menu-item"
+                          aria-current={pathname.startsWith('/files') ? 'page' : undefined}
+                        >
                           <Icon name="folder" className="menu-item__icon" />
                           <span>Saved files</span>
                         </Link>

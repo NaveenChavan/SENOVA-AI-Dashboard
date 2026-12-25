@@ -991,6 +991,11 @@ h3 { font-size: 0.9375rem; font-weight: 650; }
     background: var(--bg-card-hover);
     color: var(--text-primary);
   }
+  .menu-item[aria-current="page"] {
+    background: var(--bg-card-hover);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
   .menu-item__icon {
     width: 16px;
     height: 16px;

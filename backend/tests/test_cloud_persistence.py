@@ -440,3 +440,24 @@ def test_saved_upload_download_returns_original_bytes_with_owner_isolation(
 
     assert client.delete(f"/uploads/{file_id}").status_code == 200
     assert client.get(f"/uploads/{file_id}/download").status_code == 404
+
+
+def test_saved_upload_download_sanitizes_unsafe_filename_headers(
+    client, cloud, raw_sales_frame, mapping
+):
+    file_id, _, confirm = _upload_and_confirm(client, raw_sales_frame, mapping)
+    assert confirm.status_code == 200
+
+    cloud.uploads[file_id]["filename"] = 'evil"\r\nX-Injected: 1-रिपोर्ट.csv'
+    download = client.get(f"/uploads/{file_id}/download")
+    assert download.status_code == 200
+
+    disposition = download.headers["content-disposition"]
+    assert "\r" not in disposition and "\n" not in disposition
+    assert "x-injected" not in download.headers
+    # ASCII fallback keeps only printable, quote-free characters; the real
+    # Unicode name survives percent-encoded in filename*.
+    assert 'filename="evilX-Injected: 1-.csv"' in disposition
+    assert "filename*=UTF-8''" in disposition
+    assert "%E0%A4%B0%E0%A4%BF%E0%A4%AA%E0%A5%8B%E0%A4%B0%E0%A5%8D%E0%A4%9F" in disposition
+    assert "%0D%0A" in disposition

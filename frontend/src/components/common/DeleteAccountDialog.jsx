@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { motion, AnimatePresence } from 'motion/react'
 import { deleteCurrentAccount } from '../../services/firebase'
+import api from '../../services/api'
 import { friendlyAuthError } from '../../utils/friendlyAuthError'
 import Icon from './Icon'
 import Spinner from './Spinner'
@@ -41,7 +42,30 @@ export default function DeleteAccountDialog({ open, onClose, isGoogleAccount, ac
           20000,
         ),
       )
-      await Promise.race([deleteCurrentAccount(isGoogleAccount ? undefined : password), timeout])
+      // Re-auth first, then permanently clear saved uploads + mappings from
+      // Cloudflare via the backend, and only then remove the Firebase account.
+      // A cleanup failure throws before deleteUser, so the account survives
+      // and the user can retry rather than leaving orphaned data behind.
+      const clearSavedData = async () => {
+        try {
+          await api.delete('/uploads/account')
+        } catch (cleanupError) {
+          const detail = cleanupError?.response?.data?.detail
+          const wrapped = new Error(
+            typeof detail === 'string' && detail.trim()
+              ? detail
+              : 'Could not delete your saved uploads. Please try again.',
+          )
+          wrapped.code = 'senova/storage-cleanup-failed'
+          throw wrapped
+        }
+      }
+      await Promise.race([
+        deleteCurrentAccount(isGoogleAccount ? undefined : password, {
+          beforeDelete: clearSavedData,
+        }),
+        timeout,
+      ])
       // Firebase signs the user out automatically once their account is
       // deleted — the app's own onAuthStateChanged listener in App.jsx
       // picks that up and the header/nav update on its own.
@@ -50,7 +74,9 @@ export default function DeleteAccountDialog({ open, onClose, isGoogleAccount, ac
       // NOT be treated as "silent, no error" — the user is still looking
       // at this dialog and needs to know the delete did not happen,
       // otherwise the button appears to hang indefinitely with no feedback.
-      if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
+      if (err?.code === 'senova/storage-cleanup-failed') {
+        setError(err.message)
+      } else if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
         setError('Google confirmation was closed before finishing. Try again to delete your account.')
       } else if (err?.code === 'auth/popup-blocked') {
         setError('Your browser blocked the confirmation popup. Allow popups for this site and try again.')
@@ -110,7 +136,7 @@ export default function DeleteAccountDialog({ open, onClose, isGoogleAccount, ac
                     Delete your account
                   </h2>
                   <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                    This permanently removes your sign-in. It cannot be undone.
+                    This permanently deletes your sign-in, saved uploads and remembered mappings. It cannot be undone.
                   </p>
                 </div>
               </div>

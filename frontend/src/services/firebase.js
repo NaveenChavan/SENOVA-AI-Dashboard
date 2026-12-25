@@ -177,12 +177,14 @@ export function isVerificationExempt(user) {
  *   - no `password` — re-opens the Google popup instead, since Google
  *     accounts have no password to check.
  *
- * This only removes the Firebase Auth identity. It does not delete any
- * uploaded files — those already expire on their own TTL sweep
- * (`UPLOAD_TTL_MINUTES`, see backend), and there is no separate per-user
- * profile store on the backend to clean up.
+ * Saved uploads + remembered mappings now live in Cloudflare R2/D1 behind the
+ * backend, so `beforeDelete` must wipe them first. Ordering matters: Firebase
+ * deletes the identity at the end, and the backend needs that identity's ID
+ * token to find and remove its rows. If the wipe fails, `beforeDelete` throws
+ * BEFORE `deleteUser`, so the account still exists and the user can retry
+ * instead of orphaning their data under a deleted identity.
  */
-export async function deleteCurrentAccount(password) {
+export async function deleteCurrentAccount(password, { beforeDelete } = {}) {
   const user = auth.currentUser
   if (!user) throw new Error('No signed-in user to delete.')
 
@@ -204,6 +206,13 @@ export async function deleteCurrentAccount(password) {
     if (!user.email) throw new Error('Cannot re-authenticate this account.')
     const credential = EmailAuthProvider.credential(user.email, password)
     await reauthenticateWithCredential(user, credential)
+  }
+
+  // Re-authentication succeeded — now that the identity is fresh, remove the
+  // durable backend data (R2 bytes + D1 metadata/mappings) before deleting the
+  // identity itself.
+  if (typeof beforeDelete === 'function') {
+    await beforeDelete()
   }
 
   await deleteUser(user)

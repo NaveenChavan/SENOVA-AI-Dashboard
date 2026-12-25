@@ -25,6 +25,7 @@ Security notes
   corrected mapping can't be shadowed by a stale cache entry.
 """
 
+import logging
 import time
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -54,12 +55,13 @@ class Tier2Response(BaseModel):
     #: the UI must never fabricate a count for a call that made no request.
     columns_evaluated: int = 0
     columns_resolved: int = 0
-from app.services import column_understanding, frame_cache, mapping_memory, tier2_cooldown, tier2_gemini
+from app.services import cloud_storage, column_understanding, frame_cache, mapping_memory, tier2_cooldown, tier2_gemini
 from app.services.file_handler import (
     assert_owner,
     cleanup,
     get_original_filename,
     read_to_dataframe,
+    read_upload_bytes,
     save_column_mapping,
     save_extra_registry,
     save_upload,
@@ -75,6 +77,25 @@ from app.utils.data_validator import (
 )
 
 router = APIRouter()
+logger = logging.getLogger("senova.upload")
+
+
+def _quota_detail(exc: cloud_storage.QuotaExceededError) -> dict:
+    """Structured 413 detail so the frontend can show a concrete quota message."""
+    used_mb = cloud_storage.format_mb(exc.used_bytes)
+    limit_mb = cloud_storage.format_mb(exc.limit_bytes)
+    file_mb = cloud_storage.format_mb(exc.required_bytes)
+    return {
+        "code": "storage_quota_exceeded",
+        "message": (
+            f"Storage limit reached: this file needs {file_mb}, but your account uses "
+            f"{used_mb} of {limit_mb}. Delete a saved upload to free space, then try again."
+        ),
+        "used_bytes": exc.used_bytes,
+        "limit_bytes": exc.limit_bytes,
+        "required_bytes": exc.required_bytes,
+    }
+
 
 #: How many sample rows to send back for the live preview on the mapping screen.
 _SAMPLE_ROW_COUNT = 5
@@ -149,6 +170,16 @@ async def upload_file(
             status_code=413,
             detail=f"File too large. Maximum allowed size is {MAX_UPLOAD_SIZE_MB}MB.",
         )
+
+    # Early quota check so a user at their limit learns before mapping columns.
+    # Best-effort: confirm-mapping enforces the limit atomically when saving.
+    if cloud_storage.cloud_enabled():
+        try:
+            cloud_storage.check_quota(user, len(contents))
+        except cloud_storage.QuotaExceededError as exc:
+            raise HTTPException(status_code=413, detail=_quota_detail(exc))
+        except cloud_storage.CloudStorageError as exc:
+            logger.warning("Quota pre-check skipped (Cloudflare unavailable): %s", exc)
 
     file_id = save_upload(contents, file.filename, owner=user)
 
@@ -550,9 +581,33 @@ async def confirm_mapping(
 
     # Persist the mapping, then drop any cached frame built from an older one.
     save_column_mapping(file_id, body.mapping)
+    extra_registry = None
     if hasattr(valid_df, "attrs") and "extra_registry" in valid_df.attrs:
-        save_extra_registry(file_id, valid_df.attrs["extra_registry"])
+        extra_registry = valid_df.attrs["extra_registry"]
+        save_extra_registry(file_id, extra_registry)
     frame_cache.invalidate(file_id)
+
+    # Durable copy: raw bytes in R2, metadata + mapping in D1. If Cloudflare
+    # rejects the write (quota or outage), fail this request instead of
+    # pretending the upload will survive a restart.
+    if cloud_storage.cloud_enabled():
+        try:
+            cloud_storage.persist_upload(
+                file_id=file_id,
+                owner=user,
+                original_filename=get_original_filename(file_id, fallback=file_id),
+                data=read_upload_bytes(file_id),
+                mapping=body.mapping,
+                registry=extra_registry,
+            )
+        except cloud_storage.QuotaExceededError as exc:
+            raise HTTPException(status_code=413, detail=_quota_detail(exc))
+        except cloud_storage.CloudStorageError:
+            logger.exception("Failed to persist upload %s to Cloudflare storage.", file_id)
+            raise HTTPException(
+                status_code=502,
+                detail="Could not save this upload to cloud storage. Please try again.",
+            )
 
     # Module 2.3: Persist explicitly approved mappings to owner memory (opt-in only)
     if body.remember_mapping and body.user_selected_columns:

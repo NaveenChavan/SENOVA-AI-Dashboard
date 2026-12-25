@@ -41,14 +41,29 @@ function isCancelled(error) {
 
 /** Human-readable error text, preferring the server's own explanation. */
 function messageFrom(error, fallback) {
-  if (error?.response?.status === 409) {
+  const status = error?.response?.status
+  const detail = error?.response?.data?.detail
+  // Storage quota (413) sends a structured detail so the UI can say exactly
+  // how much space is used and what to do next. Handle it before the generic
+  // status checks so the concrete quota sentence wins.
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string') {
+    if (detail.code === 'storage_quota_exceeded' || status === 413) return detail.message
+  }
+  if (status === 409) {
     return 'Please re-upload this file and confirm your column mapping.'
   }
-  if (error?.response?.status === 404) {
+  if (status === 404) {
     return 'This file is no longer available. Upload it again to continue.'
   }
-  return error?.response?.data?.detail || error?.message || fallback
+  if (status === 413) {
+    return 'This file is too large for the storage limit. Delete a saved upload to free space, then try again.'
+  }
+  if (typeof detail === 'string' && detail.trim()) return detail
+  return error?.message || fallback
 }
+
+/** Incremented per saved-uploads request (and on sign-out) to drop stale responses. */
+let savedUploadsSeq = 0
 
 /**
  * Translate the UI's query state into the ``AnalysisQuery`` body the Pro
@@ -133,6 +148,17 @@ const useSalesStore = create((set, get) => ({
   validationMessage: '',
   uploadErrors: [],
   refreshKey: 0,
+
+  // ── Saved uploads (Cloudflare R2 + D1, per-email quota) ────────────────
+  //
+  // These survive Render restarts and device changes. The browser never
+  // talks to Cloudflare directly — the backend mediates every call under the
+  // signed-in user's Firebase identity.
+  savedUploads: [],
+  storageUsage: null,
+  savedUploadsLoading: false,
+  savedUploadsError: null,
+  cloudStorageEnabled: false,
 
   /**
    * Column-mapping confirmation state — populated right after upload, cleared
@@ -246,6 +272,8 @@ const useSalesStore = create((set, get) => ({
       return preview
     } catch (err) {
       set({ error: messageFrom(err, 'Upload failed. Please try again.'), validationMessage: '' })
+      // Quota may have changed on another device/tab; refresh the meter.
+      if (err?.response?.status === 413) get().fetchSavedUploads()
       throw err
     } finally {
       set({ isLoading: false })
@@ -458,6 +486,7 @@ const useSalesStore = create((set, get) => ({
       }
 
       set({ error: messageFrom(err, 'Could not validate your data. Please try again.'), validationMessage: '' })
+      if (err?.response?.status === 413) get().fetchSavedUploads()
       throw err
     } finally {
       set({ isLoading: false })
@@ -482,6 +511,81 @@ const useSalesStore = create((set, get) => ({
   cancelMapping: () => set({ mappingPreview: null, fileId: null, filename: '', mappingWarnings: [], pendingMapping: null }),
 
   clearUploadErrors: () => set({ uploadErrors: [] }),
+
+  /**
+   * Load the caller's durable uploads + quota usage from the backend.
+   *
+   * The list is cleared at the start of every request so switching accounts in
+   * the same tab can never flash the previous account's filenames while the
+   * new request is in flight. A late response from an older request (or from
+   * before sign-out) is ignored via ``savedUploadsSeq``.
+   */
+  fetchSavedUploads: async () => {
+    const seq = ++savedUploadsSeq
+    set({
+      savedUploadsLoading: true,
+      savedUploadsError: null,
+      savedUploads: [],
+    })
+    try {
+      const { data } = await api.get('/uploads/')
+      if (seq !== savedUploadsSeq) return null
+      set({
+        savedUploads: Array.isArray(data?.uploads) ? data.uploads : [],
+        storageUsage: data?.usage ?? null,
+        cloudStorageEnabled: Boolean(data?.cloud_enabled),
+        savedUploadsLoading: false,
+      })
+      return data
+    } catch (err) {
+      if (seq !== savedUploadsSeq) return null
+      set({
+        savedUploads: [],
+        savedUploadsLoading: false,
+        savedUploadsError: messageFrom(err, 'Could not load saved uploads. Please try again.'),
+      })
+      return null
+    }
+  },
+
+  /**
+   * Permanently delete one saved upload (R2 bytes + D1 metadata) and free its
+   * quota. If it was the upload currently loaded, clear the dashboard state so
+   * no figures from a deleted file stay on screen.
+   */
+  deleteSavedUpload: async (fileId) => {
+    try {
+      const { data } = await api.delete(`/uploads/${encodeURIComponent(fileId)}`)
+      set((state) => ({
+        savedUploads: state.savedUploads.filter((u) => u.file_id !== fileId),
+        storageUsage: data?.usage ?? state.storageUsage,
+        savedUploadsError: null,
+      }))
+      if (get().fileId === fileId) get().clearData()
+      return data
+    } catch (err) {
+      set({
+        savedUploadsError: messageFrom(err, 'Could not delete this upload. Please try again.'),
+      })
+      throw err
+    }
+  },
+
+  /** Clear per-account state on sign-out / account deletion (shared browser). */
+  resetSession: () => {
+    savedUploadsSeq += 1
+    get().clearData()
+    set({
+      savedUploads: [],
+      storageUsage: null,
+      savedUploadsLoading: false,
+      savedUploadsError: null,
+      cloudStorageEnabled: false,
+      uploadErrors: [],
+      mappingWarnings: [],
+      pendingMapping: null,
+    })
+  },
 
   clearData: () =>
     set({

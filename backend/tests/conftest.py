@@ -35,6 +35,10 @@ from pathlib import Path
 os.environ["FASTEMBED_ENABLED"] = "false"
 os.environ["AI_ASSIST_ENABLED"] = "false"
 os.environ["GEMINI_API_KEY"] = ""
+# Never let tests talk to the real Cloudflare R2/D1 even if developer
+# credentials are present in backend/.env. Cloud behaviour is unit-tested
+# against fakes instead.
+os.environ["CLOUD_STORAGE_ENABLED"] = "false"
 
 # Uploads made by API tests go to a throwaway directory, and Firebase is stubbed
 # out. Both must be set before ``app.core.config`` is imported — see the note

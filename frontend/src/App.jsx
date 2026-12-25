@@ -4,6 +4,7 @@ import { motion, AnimatePresence, useMotionValueEvent, useScroll } from 'motion/
 
 import AppRoutes from './routes/AppRoutes'
 import { auth, onAuthStateChanged, signOut } from './services/firebase'
+import useSalesStore from './store/useSalesStore'
 import { displayIdentifier } from './utils/authValidation'
 import DensityToggle from './components/common/DensityToggle'
 import ThemeToggle from './components/common/ThemeToggle'
@@ -62,8 +63,12 @@ export default function App() {
       setUser(firebaseUser)
       // Account deletion signs the user out as a side effect — close the
       // confirmation dialog once that happens so it doesn't linger over
-      // whatever the guard redirects to.
-      if (!firebaseUser) setDeleteDialogOpen(false)
+      // whatever the guard redirects to. Also clear any in-memory account
+      // state so a different user signing in on this tab never sees it.
+      if (!firebaseUser) {
+        setDeleteDialogOpen(false)
+        useSalesStore.getState().resetSession()
+      }
     })
     return unsubscribe
   }, [])

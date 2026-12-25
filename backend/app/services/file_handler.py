@@ -24,18 +24,32 @@ mismatch (or a missing sidecar) raises ``PermissionError``, which the route
 layer converts to a 404 — deliberately not a 403, so the response never
 confirms that some other user's file exists.
 
+Durable storage and local cache
+-------------------------------
+``UPLOAD_DIR`` is only a short-lived cache. When the user confirms a mapping,
+the upload route persists the raw bytes to Cloudflare R2 and the metadata +
+mapping to D1 (see ``cloud_storage``). On this host, ``assert_owner()`` is the
+gate that also restores a saved upload into ``UPLOAD_DIR`` when the local copy
+is gone — after a Render restart, a TTL sweep, or on a different device —
+before any downstream reader touches the file. Local-only mode (Cloudflare not
+configured) keeps the pre-cloud behaviour: uploads live in ``UPLOAD_DIR`` and
+expire with it.
+
 Cleanup strategy
 ----------------
-Files are NOT deleted right after the first successful ``/process`` or
+Local files are NOT deleted right after the first successful ``/process`` or
 ``/analytics`` call, because the dashboard re-fetches the same ``file_id``
 whenever the user changes a filter (see ``Dashboard.jsx``). Instead a TTL
-sweep (``sweep_expired_uploads``) removes any file older than
-``UPLOAD_TTL_MINUTES``. The sweep runs once at app startup and on a
-background interval (see ``app/main.py``).
+sweep (``sweep_expired_uploads``) removes local cache copies older than
+``UPLOAD_TTL_MINUTES``. It runs once at app startup and on a background
+interval (see ``app/main.py``). This sweep is cache housekeeping only:
+saved uploads in R2/D1 are never auto-deleted by TTL, and deleting a saved
+upload (or the account) is the only way their bytes are freed.
 """
 
 import csv
 import json
+import logging
 import re
 import time
 import uuid
@@ -44,6 +58,9 @@ from pathlib import Path
 import pandas as pd
 
 from app.core.config import UPLOAD_DIR, UPLOAD_TTL_MINUTES
+from app.services import cloud_storage
+
+logger = logging.getLogger("senova.uploads")
 
 # ── file_id format ──────────────────────────────────────────────────────────
 # Every id we generate is ``uuid4().hex`` — exactly 32 lowercase hex chars.
@@ -201,18 +218,95 @@ def load_upload_meta(file_id: str) -> dict | None:
         return None
 
 
+def _owners_match(stored: str | None, caller: str | None) -> bool:
+    """Case/whitespace-insensitive identity comparison for ownership checks."""
+    return bool(stored) and bool(caller) and (
+        cloud_storage.normalize_owner(stored) == cloud_storage.normalize_owner(caller)
+    )
+
+
+def _restore_from_cloud(file_id: str, owner: str) -> bool:
+    """
+    Materialise a saved upload from Cloudflare R2 + D1 into the local temp dir.
+
+    Called when this process has no local copy (Render restarted, local TTL
+    sweep removed the cache, or the user opened a saved upload on another
+    device). Only uploads owned by ``owner`` are ever fetched. Returns False on
+    missing/foreign files or a cloud failure so callers can keep translating
+    everything to a single 404.
+    """
+    if not cloud_storage.cloud_enabled():
+        return False
+    try:
+        upload = cloud_storage.get_upload(owner, file_id)
+        if not upload:
+            return False
+        data = cloud_storage.download_upload_bytes(upload)
+        if data is None:
+            return False
+
+        upload_dir = _ensure_upload_dir()
+        ext = str(upload.get("ext") or Path(upload.get("filename") or "").suffix or "").lower()
+        if ext not in {".csv", ".xlsx"}:
+            ext = Path(upload.get("filename") or "upload.csv").suffix.lower()
+        if ext not in {".csv", ".xlsx"}:
+            ext = ".csv"
+        (upload_dir / f"{file_id}{ext}").write_bytes(data)
+
+        _write_meta(
+            file_id,
+            {
+                "owner": cloud_storage.normalize_owner(owner),
+                "original_filename": upload.get("filename") or "upload",
+                "uploaded_at": upload.get("uploaded_at") or time.time(),
+                "restored_from_cloud": True,
+            },
+        )
+        mapping = upload.get("mapping")
+        if isinstance(mapping, dict):
+            _mapping_path(file_id).write_text(json.dumps(mapping), encoding="utf-8")
+        registry = upload.get("registry")
+        if isinstance(registry, dict):
+            _registry_path(file_id).write_text(json.dumps(registry), encoding="utf-8")
+        logger.info("Restored upload %s from Cloudflare storage.", file_id)
+        return True
+    except (cloud_storage.CloudStorageError, OSError) as exc:
+        logger.warning("Could not restore upload %s from Cloudflare storage: %s", file_id, exc)
+        return False
+
+
 def assert_owner(file_id: str, owner: str) -> None:
     """
-    Authorise ``owner`` to read ``file_id``.
+    Authorise ``owner`` to read ``file_id``, restoring a saved upload if this
+    process no longer has it on local disk.
 
-    Raises ``PermissionError`` when the ownership sidecar is missing (an
-    orphaned or pre-upgrade file — treated as not-yours by default) or names
-    a different user. Route handlers translate this to a 404 so the API
-    never reveals whether another user's file exists.
+    Raises ``PermissionError`` when the ownership sidecar is missing and the
+    file isn't a saved upload of this caller (an orphaned or pre-upgrade
+    local file — treated as not-yours by default) or names a different user.
+    Route handlers translate this to a 404 so the API never reveals whether
+    another user's file exists.
     """
     meta = load_upload_meta(file_id)
-    if not meta or meta.get("owner") != owner:
-        raise PermissionError("This file does not belong to the current user.")
+    if meta is not None:
+        if not _owners_match(meta.get("owner"), owner):
+            raise PermissionError("This file does not belong to the current user.")
+        try:
+            _resolve_path(file_id)
+            return
+        except FileNotFoundError:
+            # Sidecar survived but raw bytes are gone — try the durable copy.
+            if _restore_from_cloud(file_id, owner):
+                return
+            raise PermissionError("This file does not belong to the current user.")
+
+    if _restore_from_cloud(file_id, owner):
+        return
+    raise PermissionError("This file does not belong to the current user.")
+
+
+def read_upload_bytes(file_id: str) -> bytes:
+    """Raw bytes of a locally cached upload (after assert_owner has passed)."""
+    return _resolve_path(file_id).read_bytes()
 
 
 def load_column_mapping(file_id: str) -> dict[str, str] | None:
@@ -346,10 +440,41 @@ def cleanup(file_id: str) -> None:
             sidecar.unlink()
 
 
+def cleanup_owner_local(owner: str) -> int:
+    """
+    Remove locally cached uploads (data + sidecars) owned by ``owner``.
+
+    Used after account deletion; persistent R2/D1 data is removed separately.
+    Best-effort: malformed or unreadable sidecars are skipped.
+    """
+    upload_dir = _ensure_upload_dir()
+    removed = 0
+    for meta_file in upload_dir.glob("*.meta.json"):
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or not _owners_match(meta.get("owner"), owner):
+            continue
+        file_id = meta_file.name[: -len(".meta.json")]
+        try:
+            validate_file_id(file_id)
+            cleanup(file_id)
+            removed += 1
+        except (ValueError, OSError):
+            continue
+    return removed
+
+
 def sweep_expired_uploads() -> int:
     """
-    Delete every file in ``UPLOAD_DIR`` older than ``UPLOAD_TTL_MINUTES``
-    (data files and sidecars alike, since they share the same mtime window).
+    Delete every locally cached file in ``UPLOAD_DIR`` older than
+    ``UPLOAD_TTL_MINUTES`` (data files and sidecars alike, since they share the
+    same mtime window).
+
+    This sweep is local-cache housekeeping only: uploads saved to Cloudflare
+    R2 + D1 are never auto-deleted by TTL. If a saved upload is reopened after
+    its local cache copy was swept, ``assert_owner`` restores it on demand.
 
     Returns the number of files removed. Safe to call repeatedly (startup +
     periodic timer) — never raises on individual file errors, so one locked

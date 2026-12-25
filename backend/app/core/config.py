@@ -31,6 +31,37 @@ ALLOWED_ORIGINS: list[str] = [
 # directly below.
 ENV: str = os.getenv("ENV", "development")
 
+# --- Cloudflare persistent storage (R2 + D1) ---
+# Survives Render restarts / tab closes. When disabled (or when credentials are
+# incomplete) the app keeps the original local-only behaviour.
+#
+# R2 holds raw upload bytes under a private bucket; D1 holds upload metadata,
+# confirmed column mappings, extra-column registries and mapping memory.
+CLOUDFLARE_ACCOUNT_ID: str = os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
+CLOUDFLARE_API_TOKEN: str = os.getenv("CLOUDFLARE_API_TOKEN", "")
+CLOUDFLARE_D1_DATABASE_ID: str = os.getenv("CLOUDFLARE_D1_DATABASE_ID", "")
+CLOUDFLARE_R2_BUCKET: str = os.getenv("CLOUDFLARE_R2_BUCKET", "senova-user-data")
+CLOUDFLARE_R2_ENDPOINT: str = os.getenv("CLOUDFLARE_R2_ENDPOINT", "")
+CLOUDFLARE_R2_ACCESS_KEY_ID: str = os.getenv("CLOUDFLARE_R2_ACCESS_KEY_ID", "")
+CLOUDFLARE_R2_SECRET_ACCESS_KEY: str = os.getenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "")
+
+_cloud_flag = os.getenv("CLOUD_STORAGE_ENABLED", "").strip().lower()
+_cloud_creds_present = bool(
+    CLOUDFLARE_ACCOUNT_ID
+    and CLOUDFLARE_API_TOKEN
+    and CLOUDFLARE_D1_DATABASE_ID
+    and CLOUDFLARE_R2_BUCKET
+    and CLOUDFLARE_R2_ACCESS_KEY_ID
+    and CLOUDFLARE_R2_SECRET_ACCESS_KEY
+)
+# An explicit flag always wins (tests set it to false so they never touch the
+# real cloud even when developer credentials sit in backend/.env).
+CLOUD_STORAGE_ENABLED: bool = (
+    _cloud_flag in {"1", "true", "yes"} if _cloud_flag else _cloud_creds_present
+)
+# Per verified email account. Raw upload bytes count against this quota.
+STORAGE_QUOTA_MB: int = int(os.getenv("STORAGE_QUOTA_MB", "25"))
+
 # --- Firebase Auth ---
 # Two ways to supply the Admin SDK service account, checked in this order:
 #
@@ -65,9 +96,10 @@ if DISABLE_AUTH and ENV == "production":
 # --- Uploads ---
 UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "temp_uploads")
 MAX_UPLOAD_SIZE_MB: int = int(os.getenv("MAX_UPLOAD_SIZE_MB", "50"))
-# How long an uploaded file is kept on disk before the background sweep
+# How long a locally cached upload stays on disk before the background sweep
 # removes it. Long enough that a user can switch date filters on the
-# dashboard without the file disappearing mid-session.
+# dashboard without the file disappearing mid-session. Saved uploads in
+# Cloudflare storage are never removed by this sweep — they restore on demand.
 UPLOAD_TTL_MINUTES: int = int(os.getenv("UPLOAD_TTL_MINUTES", "120"))
 # How often the background sweep runs.
 UPLOAD_SWEEP_INTERVAL_MINUTES: int = int(os.getenv("UPLOAD_SWEEP_INTERVAL_MINUTES", "30"))

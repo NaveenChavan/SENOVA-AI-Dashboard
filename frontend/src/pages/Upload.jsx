@@ -9,6 +9,7 @@ import ColumnMappingScreen from '../components/upload/ColumnMappingScreen'
 import AiConsentModal from '../components/upload/AiConsentModal'
 import InvoiceTotalWarningModal from '../components/upload/InvoiceTotalWarningModal'
 import AiNoticeBanner, { PipelineTimingNote } from '../components/upload/AiNoticeBanner'
+import SavedUploadsPanel from '../components/upload/SavedUploadsPanel'
 import RowErrorsBanner from '../components/dashboard/RowErrorsBanner'
 import Icon from '../components/common/Icon'
 
@@ -107,6 +108,13 @@ export default function Upload() {
     pipelineTimings,
     persistConsent,
     fetchAiCapabilities,
+    savedUploads,
+    storageUsage,
+    savedUploadsLoading,
+    savedUploadsError,
+    cloudStorageEnabled,
+    fetchSavedUploads,
+    deleteSavedUpload,
   } = useSalesStore()
   const [uploadDone, setUploadDone] = useState(false)
   const [reopeningConsent, setReopeningConsent] = useState(false)
@@ -119,6 +127,12 @@ export default function Upload() {
   useEffect(() => {
     fetchAiCapabilities()
   }, [fetchAiCapabilities])
+
+  // Durable uploads live behind the backend; reload the list + quota whenever
+  // this page opens so uploads made on another device show up straight away.
+  useEffect(() => {
+    fetchSavedUploads()
+  }, [fetchSavedUploads])
 
   const consentOpen = (aiAvailable && aiConsentAnswer === null) || reopeningConsent
 
@@ -328,6 +342,19 @@ export default function Upload() {
           </p>
         )}
       </div>
+
+      <SavedUploadsPanel
+        uploads={savedUploads}
+        usage={storageUsage}
+        loading={savedUploadsLoading}
+        error={savedUploadsError}
+        cloudEnabled={cloudStorageEnabled}
+        onOpen={(fileId) => {
+          if (!isLoading) navigate(`/dashboard?fileId=${fileId}`)
+        }}
+        onDelete={deleteSavedUpload}
+        onRetry={fetchSavedUploads}
+      />
     </section>
   )
 }

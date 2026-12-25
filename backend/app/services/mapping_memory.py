@@ -35,6 +35,7 @@ import time
 from typing import Iterator, Sequence
 
 from app.core.config import MAPPING_MEMORY_DIR
+from app.services import cloud_storage
 from app.utils.data_validator import MAPPABLE_FIELDS, _is_pii_header
 
 logger = logging.getLogger("senova.mapping_memory")
@@ -175,6 +176,18 @@ def load_template_mappings(
         return {}
 
     colliding = colliding_tokens or set()
+    if cloud_storage.cloud_enabled():
+        try:
+            valid_fields = set(MAPPABLE_FIELDS)
+            mappings: dict[str, str] = {}
+            for norm_hdr, canonical in cloud_storage.memory_load(owner, template_sig):
+                if norm_hdr not in colliding and canonical in valid_fields:
+                    mappings[norm_hdr] = canonical
+            return mappings
+        except Exception as exc:
+            logger.warning("Failed to read cloud mapping memory for owner: %s", exc)
+            return {}
+
     db_path = _get_db_path(owner)
     if not db_path.exists():
         return {}
@@ -236,20 +249,45 @@ def record_confirmed_mappings(
     selected_set = set(user_selected_columns)
     valid_fields = set(MAPPABLE_FIELDS)
 
+    operations: list[tuple[str, str, str | None]] = []
+    for raw_col in raw_headers:
+        if raw_col not in selected_set:
+            continue
+        norm_col = normalize_header(raw_col)
+        if norm_col in colliding or norm_col == "__empty__":
+            continue
+
+        canonical = str(confirmed_mapping.get(raw_col, "")).strip()
+        if canonical == "":
+            # Explicitly ignored / unmapped by user -> invalidate existing memory.
+            # This must always purge prior memory even if the column triggers PII detection.
+            operations.append(("delete", norm_col, None))
+        elif canonical in valid_fields:
+            # Never save / update a mapping for a column identified as PII
+            if _is_pii_header(raw_col):
+                continue
+            if df is not None and raw_col in df.columns:
+                if is_personal_pii(raw_col, df[raw_col]):
+                    continue
+            operations.append(("set", norm_col, canonical))
+
+    if cloud_storage.cloud_enabled():
+        try:
+            now = time.time()
+            for op, norm_col, canonical in operations:
+                if op == "delete":
+                    cloud_storage.memory_delete_entry(owner, template_sig, norm_col)
+                else:
+                    cloud_storage.memory_set(owner, template_sig, norm_col, canonical, now)
+        except Exception as exc:
+            logger.warning("Failed to record cloud mapping memory for owner: %s", exc)
+        return
+
     try:
         with transaction(owner) as conn:
             now = time.time()
-            for raw_col in raw_headers:
-                if raw_col not in selected_set:
-                    continue
-                norm_col = normalize_header(raw_col)
-                if norm_col in colliding or norm_col == "__empty__":
-                    continue
-
-                canonical = str(confirmed_mapping.get(raw_col, "")).strip()
-                if canonical == "":
-                    # Explicitly ignored / unmapped by user -> invalidate existing memory.
-                    # This must always purge prior memory even if the column triggers PII detection.
+            for op, norm_col, canonical in operations:
+                if op == "delete":
                     conn.execute(
                         """
                         DELETE FROM template_mappings
@@ -257,14 +295,7 @@ def record_confirmed_mappings(
                         """,
                         (template_sig, norm_col),
                     )
-                elif canonical in valid_fields:
-                    # Never save / update a mapping for a column identified as PII
-                    if _is_pii_header(raw_col):
-                        continue
-                    if df is not None and raw_col in df.columns:
-                        if is_personal_pii(raw_col, df[raw_col]):
-                            continue
-
+                else:
                     conn.execute(
                         """
                         INSERT INTO template_mappings (
@@ -285,6 +316,12 @@ def list_user_memories(owner: str) -> list[dict]:
     """
     if not owner:
         return []
+    if cloud_storage.cloud_enabled():
+        try:
+            return cloud_storage.memory_list(owner)
+        except Exception as exc:
+            logger.warning("Failed to list cloud memories: %s", exc)
+            return []
     db_path = _get_db_path(owner)
     if not db_path.exists():
         return []
@@ -327,6 +364,12 @@ def delete_memory_entry(owner: str, template_sig: str, normalized_header: str) -
     """Deletes a single column mapping in a template."""
     if not owner or not template_sig or not normalized_header:
         return False
+    if cloud_storage.cloud_enabled():
+        try:
+            return cloud_storage.memory_delete_entry(owner, template_sig, normalized_header)
+        except Exception as exc:
+            logger.warning("Failed to delete cloud memory entry: %s", exc)
+            return False
     try:
         with transaction(owner) as conn:
             cursor = conn.cursor()
@@ -347,6 +390,12 @@ def delete_template_memory(owner: str, template_sig: str) -> bool:
     """Deletes all mappings for an entire template."""
     if not owner or not template_sig:
         return False
+    if cloud_storage.cloud_enabled():
+        try:
+            return cloud_storage.memory_delete_template(owner, template_sig)
+        except Exception as exc:
+            logger.warning("Failed to delete cloud template memory: %s", exc)
+            return False
     try:
         with transaction(owner) as conn:
             cursor = conn.cursor()
@@ -367,6 +416,12 @@ def clear_user_memory(owner: str) -> bool:
     """Clears all mapping memory for the owner."""
     if not owner:
         return False
+    if cloud_storage.cloud_enabled():
+        try:
+            return cloud_storage.memory_clear(owner)
+        except Exception as exc:
+            logger.warning("Failed to clear cloud mapping memory: %s", exc)
+            return False
     try:
         with transaction(owner) as conn:
             conn.execute("DELETE FROM template_mappings")
@@ -374,3 +429,24 @@ def clear_user_memory(owner: str) -> bool:
     except Exception as exc:
         logger.warning("Failed to clear user memory: %s", exc)
         return False
+
+
+def purge_local(owner: str) -> None:
+    """
+    Remove the legacy on-disk SQLite mapping-memory file for ``owner``.
+
+    Used during account deletion after the D1 copy has been wiped, so no local
+    residue from before the Cloudflare migration survives either.
+    """
+    if not owner:
+        return
+    try:
+        db_path = _get_db_path(owner)
+    except Exception:
+        return
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            Path(str(db_path) + suffix).unlink(missing_ok=True)
+        except OSError:
+            continue
+    _INITIALIZED_DBS.discard(str(db_path))

@@ -18,3 +18,5 @@ onnxruntime==1.23.2
 # Tier 2 Gemini client. Was dev-only (TestClient needs it); promoted to runtime
 # because the AI insights endpoint makes real outbound calls through it.
 httpx==0.28.1
+# S3-compatible client for Cloudflare R2 (saved uploads). D1 uses httpx above.
+boto3==1.45.8

@@ -44,6 +44,7 @@ Retail sales analytics for Indian MSMEs. Upload a CSV or Excel export from any b
 | **Inventory** | Velocity, ABC class, ageing and reorder priority. Days of cover and capital locked when a stock column is mapped. |
 | **Financial report** | Profit & Loss, category ledger and a paginated transaction register. PDF export with real text and tables, not a screenshot. |
 | **Mapping memory** | Approved mappings are remembered per user, so a repeat export of the same template maps instantly. |
+| **Saved uploads** | Confirmed uploads persist in private Cloudflare R2 storage with metadata in D1, so they survive Render restarts, closed tabs and device changes. 25 MB quota per verified email account; files are never auto-deleted. |
 | **Optional AI** | Off by default. A local model (Tier 1) handles most columns. Gemini (Tier 2) runs only if the operator enables it **and** the user consents on that upload. See [section 7](#7-ai-column-understanding-and-privacy). |
 | **Auth** | Google and email/password sign-in, email verification, branded password-reset email, self-service account deletion. |
 | **UI** | Dark and light themes, density switch, command palette, responsive layout. |
@@ -62,10 +63,18 @@ POST /upload/                    Save file bound to the caller, return a best-gu
       |-- (optional) POST /upload/{id}/column-notes   User notes to resolve a column
       v
 POST /upload/{id}/confirm-mapping   Validate every row, persist the mapping, return counts + date range
+      |                             (confirmed uploads are saved to Cloudflare R2 + D1 here)
       |
       v
 Dashboard   <--  /analytics/{id}/...   summary, charts, insights, forecast, inventory, report, PDF
+
+GET /uploads/ · DELETE /uploads/{id}   List saved uploads + quota; delete one saved upload
 ```
+
+When a user confirms a column mapping, the backend writes the raw CSV/XLSX to a private
+Cloudflare R2 bucket and the metadata (owner, filename, size, mapping, timestamps) to
+Cloudflare D1. Local `UPLOAD_DIR` is only a short-lived cache: if Render restarts or the
+local sweep removed the file, the next request restores it from R2 after checking ownership.
 
 Principles the code follows:
 
@@ -104,7 +113,8 @@ Principles the code follows:
 | FastEmbed, ONNX Runtime | Tier 1 local column classifier |
 | httpx | Tier 2 Gemini client |
 | SendGrid | Password-reset email |
-| SQLite (stdlib) | Per-user mapping memory |
+| boto3, httpx | Cloudflare R2 (S3-compatible API) and D1 (REST API) for saved uploads |
+| SQLite (stdlib) | Local fallback mapping memory; D1-backed when cloud storage is enabled |
 | pytest | Tests |
 
 ---
@@ -117,7 +127,7 @@ SENOVA-AI-Dashboard/
 │   ├── app/
 │   │   ├── main.py                  FastAPI app, CORS, routers, upload-cleanup task
 │   │   ├── core/config.py           Environment configuration
-│   │   ├── api/routes/              upload, analytics, auth, mapping_memory
+│   │   ├── api/routes/              upload, uploads, analytics, auth, mapping_memory
 │   │   ├── models/schemas.py        Pydantic models
 │   │   ├── services/                Analytics, AI pipeline, reports (see below)
 │   │   ├── utils/                   data_validator, column_dictionary, auth_verifier, safe_json
@@ -165,8 +175,9 @@ Key backend services (`backend/app/services/`):
 | `ambiguity_engine.py` | Rules that settle ambiguous columns from value evidence |
 | `tier2_gemini.py`, `tier2_cooldown.py`, `ai_cache.py` | Optional Gemini stage, rate cooldown, result cache |
 | `pii_mask.py`, `number_guard.py`, `note_sanitizer.py` | Privacy masking and AI output checks |
-| `mapping_memory.py` | Per-user SQLite memory of approved mappings |
-| `file_handler.py`, `frame_cache.py` | Upload storage, ownership, in-memory frame cache |
+| `mapping_memory.py` | Per-user mapping memory — D1 when cloud storage is enabled, local SQLite otherwise |
+| `cloud_storage.py` | Cloudflare R2 (raw bytes) + D1 (upload metadata, mapping memory) client and quota enforcement |
+| `file_handler.py`, `frame_cache.py` | Local upload cache, ownership checks, R2 restore-on-demand, in-memory frame cache |
 | `pdf_report.py` | PDF generation |
 | `email_service.py` | SendGrid reset email |
 
@@ -236,10 +247,19 @@ Copy each `.env.example` to `.env`. Never commit `.env`.
 | `FIREBASE_SERVICE_ACCOUNT_PATH` | `./firebase-service-account.json` | Service-account file path for local use. |
 | `FIREBASE_PROJECT_ID` | `senova-dashboard` | Token audience check. |
 | `DISABLE_AUTH` | `false` | Local development only. |
-| `UPLOAD_DIR` | `temp_uploads` | Where uploads are stored. |
-| `MAX_UPLOAD_SIZE_MB` | `50` | Upload size cap. |
-| `UPLOAD_TTL_MINUTES` | `120` | Age after which uploads are deleted. |
-| `UPLOAD_SWEEP_INTERVAL_MINUTES` | `30` | How often the cleanup runs. |
+| `UPLOAD_DIR` | `temp_uploads` | Local cache directory for in-flight and restored uploads. |
+| `MAX_UPLOAD_SIZE_MB` | `50` | Per-file upload size cap on preview. The 25 MB account quota usually binds first. |
+| `UPLOAD_TTL_MINUTES` | `120` | Age after which locally cached copies are swept. Saved uploads in Cloudflare are never auto-deleted; they restore on demand. |
+| `UPLOAD_SWEEP_INTERVAL_MINUTES` | `30` | How often the local cache cleanup runs. |
+| `CLOUD_STORAGE_ENABLED` | `false` in `.env.example` | Enables durable Cloudflare storage. Also auto-enables when every credential below is present; an explicit `true`/`false` wins. |
+| `STORAGE_QUOTA_MB` | `25` | Storage quota for raw upload bytes per verified email account. Exceeding it rejects the new upload with `413`; existing files stay. |
+| `CLOUDFLARE_ACCOUNT_ID` | empty | Cloudflare account id. |
+| `CLOUDFLARE_API_TOKEN` | empty | Cloudflare API token with **D1: Edit** and **Workers R2 Storage: Edit** permissions. Used for D1 REST queries. Keep it in env only. |
+| `CLOUDFLARE_D1_DATABASE_ID` | empty | D1 database UUID. Tables (`uploads`, `mapping_memory`) are created automatically on first use. |
+| `CLOUDFLARE_R2_BUCKET` | `senova-user-data` | Private R2 bucket for raw upload bytes. Never make it public. |
+| `CLOUDFLARE_R2_ENDPOINT` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` | Optional override for the S3-compatible endpoint. |
+| `CLOUDFLARE_R2_ACCESS_KEY_ID` | empty | R2 S3 Access Key ID — the Cloudflare API token's **Token ID**. |
+| `CLOUDFLARE_R2_SECRET_ACCESS_KEY` | empty | R2 S3 Secret Access Key — **SHA-256 hex digest of the API token value**. Keep it in env only. |
 | `FRAME_CACHE_MAX_ENTRIES` | `3` | Parsed-file cache size. Keep low on small hosts. |
 | `FRAME_CACHE_MAX_ROWS` | `120000` | Row cap for cached frames. |
 | `SENDGRID_API_KEY` | empty | Needed to send password-reset email. |
@@ -306,7 +326,19 @@ Every route except `/health` and `/auth/forgot-password` requires `Authorization
 | POST | `/upload/` | Upload a file. Returns the detected column mapping and sample rows. |
 | POST | `/upload/{file_id}/tier2` | Run the optional Gemini stage on ambiguous columns. |
 | POST | `/upload/{file_id}/column-notes` | Submit user notes to help resolve a column. |
-| POST | `/upload/{file_id}/confirm-mapping` | Validate rows with the confirmed mapping. Returns valid and error counts, row errors and the date range. |
+| POST | `/upload/{file_id}/confirm-mapping` | Validate rows with the confirmed mapping. On success, saves the raw file to R2 and metadata/mapping to D1. Returns valid and error counts, row errors and the date range. |
+
+### Saved uploads
+
+Backed by Cloudflare R2 + D1; every query is scoped to the caller's verified email identity. When `cloud_enabled` is false the list endpoints return empty results and uploads stay local-only.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/uploads/` | List the caller's saved uploads (newest first) plus quota usage: `used_bytes`, `limit_bytes`, `file_count`, and `cloud_enabled`. |
+| DELETE | `/uploads/{file_id}` | Permanently delete one owned saved upload from R2 and D1. Returns freed bytes and refreshed usage. `404` for missing or other users' files. |
+| DELETE | `/uploads/account` | Permanently delete every saved upload + remembered mapping for the caller. The frontend calls this after re-authentication and before Firebase deletes the account; a Cloudflare failure answers `502` so the account is not deleted while data remains. |
+
+`413` with `detail.code = "storage_quota_exceeded"` means adding the file would exceed the per-email quota (`STORAGE_QUOTA_MB`, default 25 MiB). `detail` also carries `used_bytes`, `limit_bytes` and `required_bytes`.
 
 ### Analytics
 
@@ -410,7 +442,25 @@ This recomputes the expected C2 numbers from `testing2/03_electronics_shopify_or
 
 **Frontend** goes to any static host with SPA rewrites. `frontend/vercel.json` is set up for Vercel (build `npm run build`, output `dist`, all paths rewritten to `index.html`). Set the `VITE_*` variables in the host and point `VITE_API_URL` at the backend.
 
-**Backend** needs an **always-on** Python host such as Render, Railway, Fly.io or a VPS. It cannot run on serverless platforms, because it keeps uploads on local disk between requests and runs a background cleanup task.
+**Backend** needs an **always-on** Python host such as Render, Railway, Fly.io or a VPS. It cannot run on serverless platforms, because it keeps local upload caches between requests, holds in-memory analysis frames, and runs a background cleanup task. Confirmed uploads themselves are durable in Cloudflare R2 + D1, so a Render restart no longer loses them.
+
+### Durable storage on Cloudflare (R2 + D1)
+
+The backend stays on Render; Cloudflare is used only for storage. One private R2 bucket holds raw upload bytes and one D1 database holds upload metadata, confirmed column mappings, extra-column registries and mapping memory. The browser never talks to Cloudflare — the backend verifies the Firebase token and mediates every access.
+
+1. Create an R2 bucket (for example `senova-user-data`) and keep it **private** (no public access / custom domain).
+2. Create a D1 database (for example `senova-storage`). Tables are created automatically by `cloud_storage.ensure_schema()` on first use.
+3. Create a Cloudflare API token scoped to the account with permissions **D1: Edit** and **Workers R2 Storage: Edit**.
+4. Derive the R2 S3 credentials: Access Key ID = the API token's **Token ID**; Secret Access Key = the lowercase **SHA-256 hex digest of the token value**.
+5. Set these environment variables on Render (never commit them):
+   - `CLOUD_STORAGE_ENABLED=true`
+   - `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_D1_DATABASE_ID`
+   - `CLOUDFLARE_R2_BUCKET`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, `CLOUDFLARE_R2_SECRET_ACCESS_KEY`
+   - optional `CLOUDFLARE_R2_ENDPOINT`, `STORAGE_QUOTA_MB=25`
+
+With `CLOUD_STORAGE_ENABLED=false` (or missing credentials), the app falls back to local-only uploads in `UPLOAD_DIR` — fine for tests, not durable on Render free.
+
+Free-tier sizing, for planning: R2 includes 10 GB-month storage and no egress fees, so 25 MiB per account fits roughly 400 accounts before storage charges; D1's free tier covers far more metadata rows than that. R2 storage bytes count only the raw upload files (R2 keys are `uploads/<sha256(normalized email)>/<file_id><ext>`), and nothing is auto-deleted.
 
 Render's free instance spins down after about 15 minutes without traffic. `.github/workflows/keep-render-awake.yml` pings `https://senova-ai-dashboard.onrender.com/health` every 5 minutes to keep it warm; set the repository variable `RENDER_BACKEND_URL` to override that URL. GitHub runs schedules on a best-effort basis and disables schedules in public repositories after 60 days without repository activity, so this is a convenience rather than an uptime guarantee.
 
@@ -423,6 +473,8 @@ Production checklist:
 - [ ] `SENDGRID_API_KEY` and an authenticated `SENDER_EMAIL` if password reset email is needed
 - [ ] `FRAME_CACHE_*` and `FASTEMBED_ENABLED` tuned to the host's memory (512 MB hosts: keep the cache small and consider `FASTEMBED_ENABLED=false`)
 - [ ] `AI_ASSIST_ENABLED` left `false` unless you want Tier 2
+- [ ] Cloudflare R2 bucket (private) + D1 database created, schema auto-applied, and `CLOUD_STORAGE_ENABLED=true` with `CLOUDFLARE_*` / `CLOUDFLARE_R2_*` set on Render
+- [ ] `STORAGE_QUOTA_MB=25` (per verified email account); R2 API token limited to D1 Edit + Workers R2 Storage Edit
 
 ---
 
@@ -432,10 +484,11 @@ Production checklist:
 - **Ownership:** each upload is bound to its uploader. Every read re-checks it and answers 404, never 403, so the API does not confirm that another user's file exists.
 - **Input handling:** `file_id` is validated against its generated format before any disk access. Only the file extension of a client filename is used. Pagination, horizon and top-N values are bounded by the schemas. Dimension keys are checked against a closed registry per file.
 - **Email verification** is required for email/password accounts. Login and reset errors do not reveal whether an account exists.
-- **Account deletion** needs re-authentication plus typing `DELETE`.
+- **Account deletion** needs re-authentication plus typing `DELETE`. After re-auth, the backend wipes the account's Cloudflare data (R2 objects + D1 upload/mapping rows) before Firebase deletes the identity; a cleanup failure leaves the account intact with an error shown so the user can retry.
+- **Durable storage isolation:** the browser only calls the Render backend. Saved uploads are stored in a private R2 bucket under owner-hashed keys (`uploads/<sha256(normalized email)>/<file_id><ext>`) and D1 rows carry the normalized owner email; every list/get/delete is scoped to the token-verified caller. A file owned by someone else and a missing file both return `404`.
 - **CORS** uses an explicit allow-list, never a wildcard.
-- **Secrets** live in `.env` files and host secret stores. They are gitignored.
-- **Data retention:** uploads are deleted after `UPLOAD_TTL_MINUTES`. Mapping memory stores only a template signature, a normalized header, the canonical field and a timestamp. It stores no cell values and no PII.
+- **Secrets** live in `.env` files and host secret stores. They are gitignored; Cloudflare API/R2 credentials are only ever read from backend env variables.
+- **Data retention:** local cached copies are swept from `UPLOAD_DIR` after `UPLOAD_TTL_MINUTES`; this is cache cleanup only. Saved uploads (R2 bytes + D1 metadata) are never auto-deleted. They are removed only when the user deletes a saved upload or deletes their account. The quota is 25 MiB (`STORAGE_QUOTA_MB`) per verified email account; a new upload that would exceed it is rejected with `413` and existing files remain. Mapping memory stores only a template signature, a normalized header, the canonical field and a timestamp — no cell values and no PII.
 
 ---
 
@@ -484,7 +537,10 @@ Some older documents in `docs/` still describe the original six-required-column 
 | Browser CORS error | Add the frontend origin to `CORS_ORIGINS`. |
 | Reloading `/upload` in dev shows an API error | Make sure `VITE_API_URL` is empty so requests go through the `/api` proxy. |
 | `409` from analytics routes | The mapping has not been confirmed. Finish the mapping screen first. |
-| `404` for a file you just uploaded | The upload expired (`UPLOAD_TTL_MINUTES`), or it belongs to a different signed-in user. Upload again. |
+| `404` for a file you just uploaded | If you confirmed the mapping, the saved upload was deleted, belongs to a different signed-in user, or cloud storage is temporarily unreachable (check backend logs). Unconfirmed previews expire from the local cache after `UPLOAD_TTL_MINUTES`. |
+| `413` with `storage_quota_exceeded` | The account's saved uploads reach `STORAGE_QUOTA_MB` (25 MB). Delete a saved upload on `/upload` to free space — nothing is auto-deleted. Existing files are untouched. |
+| Saved uploads section never appears or list is empty after a restart | `CLOUD_STORAGE_ENABLED` is false or Cloudflare credentials are missing on the backend. `GET /uploads/` reports `cloud_enabled`. Check the Cloudflare env vars on Render. |
+| Saved upload restore fails with a Cloudflare/D1 error | Verify `CLOUDFLARE_D1_DATABASE_ID`, bucket name, token permissions (D1: Edit + Workers R2 Storage: Edit), and that the R2 Access Key ID is the token ID with the SHA-256 hex of the token value as secret. |
 | First upload is slow | FastEmbed is downloading its model. Wait, or set `FASTEMBED_ENABLED=false`. |
 | Out-of-memory on a small host | Lower `FRAME_CACHE_MAX_ENTRIES` and `FRAME_CACHE_MAX_ROWS`, and disable FastEmbed. |
 | Password reset email never arrives | Set `SENDGRID_API_KEY` and a `SENDER_EMAIL` on an authenticated domain. Without them the frontend falls back to Firebase's own email. |
